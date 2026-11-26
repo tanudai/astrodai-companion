@@ -7,7 +7,7 @@
 # A download that fails the check is deleted and nothing is installed.
 set -eu
 
-REPO="${ASTRODAI_REPO:-astrodai/companion-releases}"
+REPO="${ASTRODAI_REPO:-tanudai/astrodai-companion}"
 API="${ASTRODAI_API:-https://api.github.com/repos/$REPO/releases/latest}"
 DEST="${ASTRODAI_DEST:-$HOME/Applications}"
 HELP="https://astrodai.com/help/companion"
