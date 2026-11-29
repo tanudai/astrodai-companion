@@ -52,8 +52,10 @@ fn every_runtime_failure_maps_to_a_catalogue_entry() {
 fn versions_parse_from_both_tools() {
     assert_eq!(setup::parse_version("2.1.331 (Claude Code)"), Some((2, 1, 331)));
     assert_eq!(setup::parse_version("codex-cli 0.167.0"), Some((0, 167, 0)));
+    assert_eq!(setup::parse_version("codex-cli 0.153.4"), Some((0, 153, 4)));
     assert_eq!(setup::parse_version("garbage"), None);
     assert!(setup::version_ok(Provider::Claude, (2, 1, 331)));
+    assert!(setup::version_ok(Provider::Codex, (0, 153, 4)));
     assert!(!setup::version_ok(Provider::Claude, (1, 9, 0)));
     assert!(!setup::version_ok(Provider::Codex, (0, 99, 0)));
 }
@@ -64,6 +66,7 @@ fn login_status_is_read_without_spending_the_users_allowance() {
     assert_eq!(setup::login_status_args(Provider::Codex), ["login", "status"]);
     // Recorded on this Mac, 25 Nov 2026 (personal fields removed).
     assert!(setup::parse_login(Provider::Claude, include_str!("fixtures/claude-auth-in.json")));
+    assert!(setup::parse_login(Provider::Claude, &format!("Warning: something\n{}", include_str!("fixtures/claude-auth-in.json"))));
     assert!(setup::parse_login(Provider::Codex, include_str!("fixtures/codex-login-in.txt")));
     assert!(!setup::parse_login(Provider::Claude, r#"{"loggedIn": false}"#));
     assert!(!setup::parse_login(Provider::Claude, "Error: something went wrong"));
@@ -93,16 +96,29 @@ fn finds_the_ai_outside_path_like_a_dock_launched_app_must() {
     assert_eq!(setup::find(Provider::Claude, "/usr/bin:/bin", home.path(), false), None);
     fs::write(bin.join("claude"), "#!/bin/sh\n").unwrap();
     assert_eq!(setup::find(Provider::Claude, "/usr/bin:/bin", home.path(), false), Some(bin.join("claude")));
-    // PATH wins over the known folders.
+
+    // PATH wins over the known folders (tested with the host OS separator so drive colons don't split).
     let other = home.path().join("custom");
     fs::create_dir_all(&other).unwrap();
-    fs::write(other.join("codex"), "").unwrap();
-    assert_eq!(setup::find(Provider::Codex, &other.to_string_lossy(), home.path(), false), Some(other.join("codex")));
-    // Windows names.
-    let win = home.path().join("AppData\\Roaming\\npm");
-    fs::create_dir_all(&win).unwrap();
-    fs::write(win.join("codex.cmd"), "").unwrap();
-    assert_eq!(setup::find(Provider::Codex, "", home.path(), true), Some(win.join("codex.cmd")));
+    if cfg!(windows) {
+        fs::write(other.join("codex.exe"), "").unwrap();
+        let quoted_path = format!("\"{}\"", other.to_string_lossy());
+        assert_eq!(setup::find(Provider::Codex, &quoted_path, home.path(), true), Some(other.join("codex.exe")));
+    } else {
+        fs::write(other.join("codex"), "").unwrap();
+        assert_eq!(setup::find(Provider::Codex, &other.to_string_lossy(), home.path(), false), Some(other.join("codex")));
+    }
+
+    // Windows names: npm .cmd and OpenAI Codex Desktop standalone .exe.
+    let win_npm = home.path().join("AppData\\Roaming\\npm");
+    fs::create_dir_all(&win_npm).unwrap();
+    fs::write(win_npm.join("codex.cmd"), "").unwrap();
+    assert_eq!(setup::find(Provider::Codex, "", home.path(), true), Some(win_npm.join("codex.cmd")));
+
+    let win_codex = home.path().join("AppData\\Local\\Programs\\OpenAI\\Codex\\bin");
+    fs::create_dir_all(&win_codex).unwrap();
+    fs::write(win_codex.join("codex.exe"), "").unwrap();
+    assert_eq!(setup::find(Provider::Codex, "", home.path(), true), Some(win_codex.join("codex.exe")));
 }
 
 // ---------- Obsidian ----------
@@ -118,6 +134,11 @@ fn obsidian_check_covers_not_installed_and_not_yet_opened() {
     assert_eq!(setup::check_obsidian(true, Some(json), vault), Ok(()));
     assert_eq!(setup::obsidian_open_url(Path::new("/Users/a b/vault")), "obsidian://open?path=%2FUsers%2Fa%20b%2Fvault");
     assert!(setup::obsidian_config(Path::new("/h"), false).ends_with("Library/Application Support/obsidian/obsidian.json"));
+
+    // Windows path normalization (slashes, case, \\?\ prefix).
+    let win_json = r#"{"vaults":{"v1":{"path":"C:\\Users\\TanuS\\Documents\\Astrodai\\c_1\\vault\\","ts":1}}}"#;
+    assert!(setup::vault_registered(win_json, Path::new(r"\\?\c:\users\tanus\documents\astrodai\c_1\vault")));
+    assert!(setup::obsidian_app_paths(Path::new(r"C:\Users\TanuS"), true).iter().any(|p| p.ends_with("Obsidian.exe")));
 }
 
 // ---------- help from Claude or ChatGPT ----------
@@ -211,11 +232,12 @@ fn codex_server_names_come_from_its_own_list() {
 
 #[test]
 fn a_hanging_check_command_gives_up_in_time() {
+    let ext = if cfg!(windows) { "cmd" } else { "sh" };
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/bin");
     let t = std::time::Instant::now();
-    assert_eq!(setup::probe(&dir.join("fake-hang.sh"), &[], std::time::Duration::from_secs(1)), None);
+    assert_eq!(setup::probe(&dir.join(format!("fake-hang.{ext}")), &[], std::time::Duration::from_secs(1)), None);
     assert!(t.elapsed() < std::time::Duration::from_secs(4), "took {:?}", t.elapsed());
-    let ok = setup::probe(&dir.join("fake-ok.sh"), &[], std::time::Duration::from_secs(10)).unwrap();
+    let ok = setup::probe(&dir.join(format!("fake-ok.{ext}")), &[], std::time::Duration::from_secs(10)).unwrap();
     assert!(ok.contains("\"type\":\"result\""));
     assert_eq!(setup::probe(std::path::Path::new("/nonexistent/x"), &[], std::time::Duration::from_secs(1)), None);
 }

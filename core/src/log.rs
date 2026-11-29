@@ -39,11 +39,8 @@ pub fn append(root: &Path, run: &Run, today: &str) -> io::Result<()> {
     let cutoff = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").ok().map(|d| (d - chrono::Duration::days(KEEP_DAYS)).format("%Y-%m-%d").to_string());
     let mut runs: Vec<Run> = read(root).into_iter().filter(|r| cutoff.as_deref().map(|c| r.at.as_str() >= c).unwrap_or(true)).collect();
     runs.push(run.clone());
-    fs::create_dir_all(root.join("logs"))?;
     let body: String = runs.iter().map(|r| serde_json::to_string(r).expect("run serialise") + "\n").collect();
-    let tmp = root.join("logs").join(".runs.tmp");
-    fs::write(&tmp, body)?;
-    fs::rename(tmp, path(root))
+    crate::fsutil::write_atomic(&path(root), body)
 }
 
 /// The text "Copy diagnostics" puts on the clipboard: an allowlist only.

@@ -30,21 +30,40 @@ fn every_tool_has_a_fixed_recipe_from_its_makers_address_on_both_systems() {
     }
 }
 
-fn script(s: &str) -> Recipe {
-    Recipe { program: "/bin/sh".into(), args: vec!["-c".into(), s.into()], env: vec![("ASTRO_T".into(), "env-ok".into())], shown: s.into() }
+fn script(unix: &str, win: &str) -> Recipe {
+    #[cfg(windows)]
+    {
+        let _ = unix;
+        Recipe {
+            program: "powershell".into(),
+            args: vec!["-NoProfile".into(), "-Command".into(), win.into()],
+            env: vec![("ASTRO_T".into(), "env-ok".into())],
+            shown: win.into(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win;
+        Recipe { program: "/bin/sh".into(), args: vec!["-c".into(), unix.into()], env: vec![("ASTRO_T".into(), "env-ok".into())], shown: unix.into() }
+    }
 }
 
 #[test]
 fn output_is_streamed_line_by_line_including_progress_bars_and_errors() {
     let mut seen = Vec::new();
-    let out = install::run(&script("echo $ASTRO_T; echo one; printf 'ten%%\\rfifty%%\\r'; echo oops >&2; exit 0"), Arc::new(AtomicBool::new(false)), Duration::from_secs(10), |l| seen.push(l.to_string()));
-    assert!(out.ok);
+    let r = script(
+        "echo $ASTRO_T; echo one; printf 'ten%\\rfifty%\\r'; echo oops >&2; exit 0",
+        "Write-Output $env:ASTRO_T; Write-Output 'one'; [Console]::Write(\"ten%`rfifty%`r\"); [Console]::Error.WriteLine('oops'); exit 0",
+    );
+    let out = install::run(&r, Arc::new(AtomicBool::new(false)), Duration::from_secs(10), |l| seen.push(l.to_string()));
+    assert!(out.ok, "{out:?}");
     assert!(seen.contains(&"one".to_string()) && seen.contains(&"fifty%".to_string()) && seen.contains(&"oops".to_string()) && seen.contains(&"env-ok".to_string()), "{seen:?}");
 }
 
 #[test]
 fn a_failed_install_keeps_its_exit_code_and_output() {
-    let out = install::run(&script("echo 'no network'; exit 7"), Arc::new(AtomicBool::new(false)), Duration::from_secs(10), |_| {});
+    let r = script("echo 'no network'; exit 7", "Write-Output 'no network'; exit 7");
+    let out = install::run(&r, Arc::new(AtomicBool::new(false)), Duration::from_secs(10), |_| {});
     assert!(!out.ok);
     assert_eq!(out.exit_code, Some(7));
     assert_eq!(out.tail, ["no network"]);
@@ -58,9 +77,11 @@ fn stop_and_the_time_limit_end_the_installer_and_what_it_started() {
     let c = cancel.clone();
     std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(300)); c.store(true, std::sync::atomic::Ordering::Relaxed); });
     let t = std::time::Instant::now();
-    let out = install::run(&script("sleep 30 & sleep 30"), cancel, Duration::from_secs(60), |_| {});
-    assert!(out.cancelled && !out.ok);
-    assert!(t.elapsed() < Duration::from_secs(5));
-    let out = install::run(&script("sleep 30"), Arc::new(AtomicBool::new(false)), Duration::from_millis(300), |_| {});
-    assert!(out.timed_out && !out.ok);
+    let r_cancel = script("sleep 30 & sleep 30", "Start-Process -NoNewWindow powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 30'; Start-Sleep 30");
+    let out = install::run(&r_cancel, cancel, Duration::from_secs(60), |_| {});
+    assert!(out.cancelled && !out.ok, "{out:?}");
+    assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+    let r_timeout = script("sleep 30", "Start-Sleep 30");
+    let out = install::run(&r_timeout, Arc::new(AtomicBool::new(false)), Duration::from_millis(300), |_| {});
+    assert!(out.timed_out && !out.ok, "{out:?}");
 }

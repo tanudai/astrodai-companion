@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! check_ai ──▶ find binary (PATH + known folders: a Mac app opened from the Dock
-//!              does not get the shell PATH) ─▶ version ─▶ login status
+//!              or a Windows app from Start does not get the shell PATH) ─▶ version ─▶ login status
 //! check_obsidian ──▶ installed? ─▶ vault registered in obsidian.json?
 //! any error ──▶ Problem { code, what, why, fix, anchor }
 //!            ──▶ help_prompt(problem, diagnostics) ──▶ "Ask Claude" / "Ask ChatGPT" links
@@ -21,9 +21,9 @@ use crate::chartfile::FileError;
 
 pub const HELP_BASE: &str = "https://astrodai.com/help/companion#";
 
-/// Oldest CLI versions the T2 spike ran against (25 Nov 2026).
+/// Oldest CLI versions verified against the companion's flags and JSON stream.
 pub const MIN_CLAUDE: (u32, u32, u32) = (2, 1, 0);
-pub const MIN_CODEX: (u32, u32, u32) = (0, 160, 0);
+pub const MIN_CODEX: (u32, u32, u32) = (0, 150, 0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -182,7 +182,20 @@ pub fn binary(provider: Provider) -> &'static str {
 /// Folders the installers use, searched after PATH. A Dock- or Start-launched app has a short PATH.
 pub fn known_dirs(home: &Path, windows: bool) -> Vec<PathBuf> {
     if windows {
-        vec![home.join(".local\\bin"), home.join("AppData\\Roaming\\npm"), home.join("AppData\\Local\\Programs\\claude"), home.join(".cargo\\bin")]
+        vec![
+            home.join(".local\\bin"),
+            home.join("AppData\\Local\\Programs\\OpenAI\\Codex\\bin"),
+            home.join("AppData\\Roaming\\npm"),
+            home.join("AppData\\Local\\Programs\\claude"),
+            home.join("AppData\\Local\\Microsoft\\WinGet\\Links"),
+            home.join("AppData\\Local\\Microsoft\\WindowsApps"),
+            home.join(".cargo\\bin"),
+            home.join(".volta\\bin"),
+            home.join(".bun\\bin"),
+            home.join("scoop\\shims"),
+            home.join("AppData\\Local\\Programs\\nodejs"),
+            PathBuf::from("C:\\Program Files\\nodejs"),
+        ]
     } else {
         vec![home.join(".local/bin"), home.join(".claude/local"), PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin"), home.join(".npm-global/bin"), home.join(".volta/bin"), home.join(".bun/bin")]
     }
@@ -190,9 +203,14 @@ pub fn known_dirs(home: &Path, windows: bool) -> Vec<PathBuf> {
 
 pub fn find(provider: Provider, path_var: &str, home: &Path, windows: bool) -> Option<PathBuf> {
     let sep = if windows { ';' } else { ':' };
-    let names: Vec<String> = if windows { vec![format!("{}.exe", binary(provider)), format!("{}.cmd", binary(provider))] } else { vec![binary(provider).into()] };
+    let names: Vec<String> = if windows {
+        vec![format!("{}.exe", binary(provider)), format!("{}.cmd", binary(provider)), format!("{}.bat", binary(provider))]
+    } else {
+        vec![binary(provider).into()]
+    };
     path_var
         .split(sep)
+        .map(|s| s.trim().trim_matches('"'))
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .chain(known_dirs(home, windows))
@@ -288,27 +306,45 @@ pub const CODEX_MCP_LIST: &[&str] = &["mcp", "list", "--json"];
 pub fn probe(bin: &Path, args: &[&str], timeout: std::time::Duration) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
-    let mut child = Command::new(bin).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let mut cmd = Command::new(bin);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::runner::own_group(&mut cmd);
+    crate::runner::no_window(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let guard = crate::runner::TreeGuard::attach(&child);
     let (mut out, mut err) = (child.stdout.take()?, child.stderr.take()?);
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx_out, rx_out) = std::sync::mpsc::channel();
+    let (tx_err, rx_err) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        let mut e = String::new();
-        let _ = err.read_to_string(&mut e);
-        let _ = tx.send(format!("{s}{e}"));
+        let mut buf = Vec::new();
+        let _ = out.read_to_end(&mut buf);
+        let _ = tx_out.send(String::from_utf8_lossy(&buf).into_owned());
     });
-    match rx.recv_timeout(timeout) {
-        Ok(text) => {
-            let _ = child.wait();
-            Some(text)
-        }
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = err.read_to_end(&mut buf);
+        let _ = tx_err.send(String::from_utf8_lossy(&buf).into_owned());
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let stdout = match rx_out.recv_timeout(timeout) {
+        Ok(s) => s,
         Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            None
+            guard.kill(&mut child);
+            let _ = child.try_wait();
+            return None;
         }
-    }
+    };
+    let rem = deadline.saturating_duration_since(std::time::Instant::now());
+    let stderr = match rx_err.recv_timeout(rem.max(std::time::Duration::from_millis(50))) {
+        Ok(e) => e,
+        Err(_) => {
+            guard.kill(&mut child);
+            let _ = child.try_wait();
+            return None;
+        }
+    };
+    let _ = child.wait();
+    Some(format!("{stdout}{stderr}"))
 }
 
 pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -324,7 +360,21 @@ pub fn login_status_args(provider: Provider) -> &'static [&'static str] {
 /// Claude prints JSON with `loggedIn`; Codex prints "Logged in using …" or "Not logged in".
 pub fn parse_login(provider: Provider, out: &str) -> bool {
     match provider {
-        Provider::Claude => serde_json::from_str::<serde_json::Value>(out.trim()).ok().and_then(|v| v["loggedIn"].as_bool()).unwrap_or(false),
+        Provider::Claude => {
+            let trimmed = out.trim();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                return v["loggedIn"].as_bool().unwrap_or(false);
+            }
+            if let (Some(a), Some(b)) = (trimmed.find('{'), trimmed.rfind('}')) {
+                if a < b {
+                    return serde_json::from_str::<serde_json::Value>(&trimmed[a..=b])
+                        .ok()
+                        .and_then(|v| v["loggedIn"].as_bool())
+                        .unwrap_or(false);
+                }
+            }
+            false
+        }
         Provider::Codex => {
             let o = out.to_lowercase();
             o.contains("logged in") && !o.contains("not logged in")
@@ -351,7 +401,13 @@ pub fn check_ai(provider: Provider, found: Option<&Path>, installed_elsewhere: b
 
 pub fn obsidian_app_paths(home: &Path, windows: bool) -> Vec<PathBuf> {
     if windows {
-        vec![home.join("AppData\\Local\\Programs\\Obsidian\\Obsidian.exe"), PathBuf::from("C:\\Program Files\\Obsidian\\Obsidian.exe")]
+        vec![
+            home.join("AppData\\Local\\Programs\\Obsidian\\Obsidian.exe"),
+            home.join("AppData\\Local\\Obsidian\\Obsidian.exe"),
+            PathBuf::from("C:\\Program Files\\Obsidian\\Obsidian.exe"),
+            PathBuf::from("C:\\Program Files (x86)\\Obsidian\\Obsidian.exe"),
+            home.join("scoop\\apps\\obsidian\\current\\Obsidian.exe"),
+        ]
     } else {
         vec![PathBuf::from("/Applications/Obsidian.app"), home.join("Applications/Obsidian.app")]
     }
@@ -361,13 +417,19 @@ pub fn obsidian_config(home: &Path, windows: bool) -> PathBuf {
     if windows { home.join("AppData\\Roaming\\obsidian\\obsidian.json") } else { home.join("Library/Application Support/obsidian/obsidian.json") }
 }
 
+fn norm_vault_path(p: &str) -> String {
+    let p = p.trim();
+    let p = p.strip_prefix(r"\\?\").unwrap_or(p);
+    p.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
 /// Reads Obsidian's own vault list. The app never writes this file; "Open in Obsidian" registers the vault.
 pub fn vault_registered(obsidian_json: &str, vault: &Path) -> bool {
-    let want = vault.to_string_lossy().trim_end_matches(['/', '\\']).to_lowercase();
+    let want = norm_vault_path(&vault.to_string_lossy());
     serde_json::from_str::<serde_json::Value>(obsidian_json)
         .ok()
         .and_then(|v| v["vaults"].as_object().cloned())
-        .map(|vaults| vaults.values().any(|x| x["path"].as_str().map(|p| p.trim_end_matches(['/', '\\']).to_lowercase() == want).unwrap_or(false)))
+        .map(|vaults| vaults.values().any(|x| x["path"].as_str().map(|p| norm_vault_path(p) == want).unwrap_or(false)))
         .unwrap_or(false)
 }
 

@@ -15,7 +15,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use companion_core::adapter::{Event, Mode, Provider};
@@ -62,6 +62,10 @@ struct Problem {
     help_url: String,
 }
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn problem(code: Code) -> Problem {
     let t = code.text();
     Problem { code, action: code.action(), detail: None, what: t.what, why: t.why, fix: t.fix, help_url: code.help_url() }
@@ -77,6 +81,54 @@ fn windows() -> bool {
 
 fn found(app: &App, p: Provider) -> Option<PathBuf> {
     setup::find(p, &std::env::var("PATH").unwrap_or_default(), &app.home, windows())
+}
+
+fn extra_windows_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            dirs.push(local.join("Programs\\OpenAI\\Codex\\bin"));
+            dirs.push(local.join("Programs\\claude"));
+            dirs.push(local.join("Microsoft\\WinGet\\Links"));
+            dirs.push(local.join("Microsoft\\WindowsApps"));
+            dirs.push(local.join("Programs\\nodejs"));
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            dirs.push(roaming.join("npm"));
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+            dirs.push(pf.join("nodejs"));
+        }
+    }
+    dirs
+}
+
+fn obsidian_installed(home: &std::path::Path) -> bool {
+    if setup::obsidian_app_paths(home, windows()).iter().any(|p| p.exists()) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(base) = std::env::var_os(var).map(PathBuf::from) {
+                if base.join("Programs\\Obsidian\\Obsidian.exe").exists() || base.join("Obsidian\\Obsidian.exe").exists() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn obsidian_json_path(home: &std::path::Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        let p = roaming.join("obsidian\\obsidian.json");
+        if p.exists() {
+            return p;
+        }
+    }
+    setup::obsidian_config(home, windows())
 }
 
 // ---------- setup ----------
@@ -131,13 +183,13 @@ async fn status(app: State<'_, App>) -> Result<Status, ()> {
     let (claude, _) = claude.await.map_err(|_| ())?;
     let (codex, mcp) = codex.await.map_err(|_| ())?;
     if let Some(json) = mcp {
-        *app.codex_servers.lock().unwrap() = setup::codex_mcp_names(&json);
+        *lock(&app.codex_servers) = setup::codex_mcp_names(&json);
     }
     let vault = settings.as_ref().map(|s| vault_of(&app, s)).unwrap_or_else(|| app.root.join("vault"));
-    let installed = setup::obsidian_app_paths(&app.home, windows()).iter().any(|p| p.exists());
-    let json = fs::read_to_string(setup::obsidian_config(&app.home, windows())).ok();
+    let installed = obsidian_installed(&app.home);
+    let json = fs::read_to_string(obsidian_json_path(&app.home)).ok();
     let obsidian = setup::check_obsidian(installed, json.as_deref(), &vault);
-    *app.seen.lock().unwrap() = Some(Seen { claude: claude.version.clone(), codex: codex.version.clone(), obsidian_installed: installed });
+    *lock(&app.seen) = Some(Seen { claude: claude.version.clone(), codex: codex.version.clone(), obsidian_installed: installed });
     Ok(Status {
         mode: settings.as_ref().and_then(|s| s.current_chart().map(|c| c.mode)),
         settings,
@@ -165,7 +217,7 @@ fn add_chart(app: &App, folder: String, text: Option<&str>, mode: Mode, label: &
     s.provider = provider;
     s.add(Chart { folder, label: label.into(), mode });
     profile::save(&app.root, &s).map_err(io_problem)?;
-    *app.session.lock().unwrap() = None;
+    *lock(&app.session) = None;
     Ok(s)
 }
 
@@ -243,7 +295,7 @@ fn remove_chart(app: State<App>, folder: String) -> Result<Settings, Problem> {
     let mut s = profile::load(&app.root).ok_or_else(|| problem(Code::WorkspaceNotWritable))?;
     if s.remove(&folder) {
         profile::save(&app.root, &s).map_err(io_problem)?;
-        *app.session.lock().unwrap() = None;
+        *lock(&app.session) = None;
     }
     Ok(s)
 }
@@ -260,7 +312,7 @@ fn set_language(app: State<App>, language: String) -> Result<Settings, Problem> 
     }
     s.language = language;
     profile::save(&app.root, &s).map_err(io_problem)?;
-    *app.session.lock().unwrap() = None;
+    *lock(&app.session) = None;
     Ok(s)
 }
 
@@ -300,11 +352,11 @@ async fn ask(window: Window, app: State<'_, App>, question: String) -> Result<An
     let version = workspace::current(&root).ok_or_else(|| problem(Code::FileNoData))?;
     let dir = root.join("versions").join(&version);
     let key = SessionKey { provider: s.provider, folder: chart.folder.clone(), version: version.clone(), mode: chart.mode };
-    let resume = app.session.lock().unwrap().clone().filter(|(k, _)| *k == key).map(|(_, id)| id);
+    let resume = lock(&app.session).clone().filter(|(k, _)| *k == key).map(|(_, id)| id);
     let cancel = Arc::new(AtomicBool::new(false));
-    *app.cancel.lock().unwrap() = cancel.clone();
+    *lock(&app.cancel) = cancel.clone();
     let program = found(&app, s.provider).map(|p| p.to_string_lossy().to_string());
-    let servers = app.codex_servers.lock().unwrap().clone();
+    let servers = lock(&app.codex_servers).clone();
     let now = profile::now();
     let birth_line = if chart.mode == Mode::Free { profile::load_birth(&root).map(|b| b.line()) } else { None };
     // Life notes + memory of earlier readings, capped (plan S1-1, E3).
@@ -343,7 +395,7 @@ async fn ask(window: Window, app: State<'_, App>, question: String) -> Result<An
     .await
     .map_err(|_| problem(Code::AiFailed))?;
     if let Some(id) = out.session.clone() {
-        *app.session.lock().unwrap() = Some((key, id));
+        *lock(&app.session) = Some((key, id));
     }
     let vault = root.join("vault");
     let ai = match s.provider { Provider::Claude => "claude", Provider::Codex => "codex" };
@@ -354,7 +406,7 @@ async fn ask(window: Window, app: State<'_, App>, question: String) -> Result<An
         Event::Failed { code, .. } => (setup::from_fail(*code).anchor().to_string(), None),
         _ => ("ai-failed".to_string(), None),
     };
-    let cli_version = app.seen.lock().unwrap().clone().and_then(|v| match s.provider { Provider::Claude => v.claude, Provider::Codex => v.codex });
+    let cli_version = lock(&app.seen).clone().and_then(|v| match s.provider { Provider::Claude => v.claude, Provider::Codex => v.codex });
     let _ = log::append(&app.root, &log::Run { at: now.stamp.clone(), ai: ai.into(), cli_version, mode: format!("{:?}{}", chart.mode, if use_skills { "+skill" } else { "" }).to_lowercase(), result, ms: started.elapsed().as_millis() as u64, tokens_in: tokens.map(|t| t.0), tokens_out: tokens.map(|t| t.1) }, &now.date);
     match out.result {
         Event::Done { text, usage } => {
@@ -394,7 +446,14 @@ fn fix(app: State<App>, provider: Option<Provider>, action: setup::Action) -> Re
     }
     let bin = found(&app, provider).ok_or_else(|| problem(Code::AiNotInstalled))?;
     let args = setup::fix_args(provider, action).ok_or_else(|| problem(Code::AiFailed))?;
-    Command::new(bin).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| problem(Code::AiFailed))?;
+    let mut cmd = Command::new(bin);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.spawn().map_err(|_| problem(Code::AiFailed))?;
     Ok(None)
 }
 
@@ -466,7 +525,7 @@ async fn sync_charts(app: State<'_, App>, force: bool) -> Result<Vec<sync::Chang
     }
     let _ = sync::mark_checked(&app.root, epoch());
     if !changes.is_empty() {
-        *app.session.lock().unwrap() = None;
+        *lock(&app.session) = None;
     }
     Ok(changes)
 }
@@ -534,12 +593,12 @@ fn commands(app: State<App>) -> Commands {
 
 /// The last check's versions; checks once if the app hasn't yet.
 async fn seen(app: State<'_, App>) -> Result<Seen, ()> {
-    if let Some(v) = app.seen.lock().unwrap().clone() {
+    if let Some(v) = lock(&app.seen).clone() {
         return Ok(v);
     }
     let a = app.clone();
     status(a).await?;
-    app.seen.lock().unwrap().clone().ok_or(())
+    lock(&app.seen).clone().ok_or(())
 }
 
 /// "Copy diagnostics" (plan S8-8): versions, chart count and recent run codes only.
@@ -560,9 +619,11 @@ fn save_share(app: State<App>, name: String, png_base64: String) -> Result<Strin
         return Err(problem(Code::WorkspaceNotWritable));
     }
     let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == ' ' { c } else { '-' }).take(80).collect();
+    let stem = safe.trim();
+    let stem = if stem.is_empty() { "reading" } else { stem };
     let dir = app.root.join("Shared");
     fs::create_dir_all(&dir).map_err(io_problem)?;
-    let path = dir.join(format!("{}.png", safe.trim()));
+    let path = dir.join(format!("{stem}.png"));
     fs::File::create(&path).and_then(|mut f| f.write_all(&bytes)).map_err(io_problem)?;
     Ok(path.to_string_lossy().into())
 }
@@ -617,7 +678,7 @@ fn install_recipe(tool: install::Tool) -> String {
 #[tauri::command]
 async fn install_tool(window: Window, app: State<'_, App>, tool: install::Tool) -> Result<install::Outcome, ()> {
     let cancel = Arc::new(AtomicBool::new(false));
-    *app.install_cancel.lock().unwrap() = cancel.clone();
+    *lock(&app.install_cancel) = cancel.clone();
     let recipe = install::recipe(tool, windows());
     let out = tauri::async_runtime::spawn_blocking(move || {
         install::run(&recipe, cancel, install::INSTALL_TIMEOUT, |l| {
@@ -627,18 +688,18 @@ async fn install_tool(window: Window, app: State<'_, App>, tool: install::Tool) 
     .await
     .map_err(|_| ())?;
     // The next check looks again (new tool versions, Obsidian present).
-    *app.seen.lock().unwrap() = None;
+    *lock(&app.seen) = None;
     Ok(out)
 }
 
 #[tauri::command]
 fn stop_install(app: State<App>) {
-    app.install_cancel.lock().unwrap().store(true, Ordering::Relaxed);
+    lock(&app.install_cancel).store(true, Ordering::Relaxed);
 }
 
 #[tauri::command]
 fn stop(app: State<App>) {
-    app.cancel.lock().unwrap().store(true, Ordering::Relaxed);
+    lock(&app.cancel).store(true, Ordering::Relaxed);
 }
 
 // ---------- readings, Obsidian, help ----------
@@ -686,9 +747,15 @@ fn main() {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     // A Dock- or Start-launched app gets a short PATH; the AI tools need theirs (node for npm installs).
     let mut path = std::env::var("PATH").unwrap_or_default();
-    for d in setup::known_dirs(&home, cfg!(windows)) {
-        path.push(if cfg!(windows) { ';' } else { ':' });
-        path.push_str(&d.to_string_lossy());
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    for d in setup::known_dirs(&home, cfg!(windows)).into_iter().chain(extra_windows_dirs()) {
+        let s = d.to_string_lossy();
+        if !path.split(sep).any(|p| p.trim().trim_matches('"').eq_ignore_ascii_case(&s)) {
+            if !path.is_empty() && !path.ends_with(sep) {
+                path.push(sep);
+            }
+            path.push_str(&s);
+        }
     }
     std::env::set_var("PATH", path);
     let root = home.join("Documents").join("Astrodai");
@@ -712,9 +779,9 @@ fn main() {
             // would otherwise keep going and use the person's plan (review finding 4).
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 let app = handle.state::<App>();
-                app.install_cancel.lock().unwrap().store(true, Ordering::Relaxed);
+                lock(&app.install_cancel).store(true, Ordering::Relaxed);
                 if app.lock.busy() {
-                    app.cancel.lock().unwrap().store(true, Ordering::Relaxed);
+                    lock(&app.cancel).store(true, Ordering::Relaxed);
                     let until = std::time::Instant::now() + Duration::from_secs(3);
                     while app.lock.busy() && std::time::Instant::now() < until {
                         std::thread::sleep(Duration::from_millis(50));

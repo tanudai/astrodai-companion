@@ -113,7 +113,7 @@ pub fn running<'a>(all: &'a [Period], at: &str) -> Vec<&'a Period> {
 }
 
 fn days_between(a: &str, b: &str) -> Option<i64> {
-    let d = |s: &str| chrono::NaiveDate::parse_from_str(&s[..10], "%Y-%m-%d").ok();
+    let d = |s: &str| chrono::NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok();
     Some((d(b)? - d(a)?).num_days())
 }
 
@@ -155,7 +155,8 @@ pub fn today(all: &[Period], date: &str) -> Today {
 }
 
 fn month(s: &str) -> String {
-    chrono::NaiveDate::parse_from_str(&s[..10], "%Y-%m-%d").map(|d| d.format("%-d %b %Y").to_string()).unwrap_or_else(|_| s[..10].to_string())
+    let date = s.get(..10).unwrap_or(s);
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map(|d| d.format("%-d %b %Y").to_string()).unwrap_or_else(|_| date.to_string())
 }
 
 fn span(p: &Period) -> String {

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::runner::{kill_tree, own_group};
+use crate::runner::{no_window, own_group, TreeGuard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,7 +72,12 @@ fn sh(program: &str, script: &str, shown: &str) -> Recipe {
 }
 
 fn ps(line: &str) -> Recipe {
-    Recipe { program: "powershell".into(), args: vec!["-NoProfile".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), line.into()], env: vec![], shown: line.into() }
+    Recipe {
+        program: "powershell".into(),
+        args: vec!["-NoProfile".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), format!("$ErrorActionPreference = 'Stop'; {line}")],
+        env: vec![],
+        shown: line.into(),
+    }
 }
 
 pub fn recipe(tool: Tool, windows: bool) -> Recipe {
@@ -119,10 +124,12 @@ pub fn run(r: &Recipe, cancel: Arc<AtomicBool>, timeout: Duration, mut on_line: 
     let mut cmd = Command::new(&r.program);
     cmd.args(&r.args).envs(r.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     own_group(&mut cmd);
+    no_window(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(_) => return Outcome { ok: false, exit_code: None, cancelled: false, timed_out: false, not_started: true, tail: vec![format!("Could not start {}", r.program)] },
     };
+    let guard = TreeGuard::attach(&child);
     let (tx, rx) = mpsc::channel::<String>();
     let pump = |mut src: Box<dyn Read + Send>, tx: mpsc::Sender<String>| {
         std::thread::spawn(move || {
@@ -165,8 +172,12 @@ pub fn run(r: &Recipe, cancel: Arc<AtomicBool>, timeout: Duration, mut on_line: 
             Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait().ok(),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Ok(Some(s)) = child.try_wait() {
-                    for l in rx.try_iter() {
-                        keep(l, &mut tail);
+                    let drain_until = Instant::now() + Duration::from_millis(200);
+                    while Instant::now() < drain_until {
+                        match rx.recv_timeout(Duration::from_millis(40)) {
+                            Ok(l) => keep(l, &mut tail),
+                            Err(_) => break,
+                        }
                     }
                     break Some(s);
                 }
@@ -178,10 +189,11 @@ pub fn run(r: &Recipe, cancel: Arc<AtomicBool>, timeout: Duration, mut on_line: 
             timed_out = true;
         }
         if cancelled || timed_out {
-            kill_tree(&mut child);
+            guard.kill(&mut child);
             break child.try_wait().ok().flatten();
         }
     };
+    drop(guard);
     let exit_code = status.and_then(|s| s.code());
     Outcome { ok: !cancelled && !timed_out && exit_code == Some(0), exit_code, cancelled, timed_out, not_started: false, tail }
 }

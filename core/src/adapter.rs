@@ -148,7 +148,7 @@ pub enum FailCode {
     Other,
 }
 
-fn classify(detail: &str) -> FailCode {
+pub(crate) fn classify(detail: &str) -> FailCode {
     let d = detail.to_lowercase();
     if d.contains("log in") || d.contains("login") || d.contains("not authenticated") || d.contains("unauthorized") || d.contains("api key") {
         FailCode::NotLoggedIn

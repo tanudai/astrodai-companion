@@ -275,6 +275,11 @@ fn memory_keeps_your_notes_deletions_and_rewrites() {
     let third = saver::rebuild_memory(vault, "v1").unwrap();
     assert!(!third.contains("Career?") && third.contains("my words") && third.contains("March 2025"));
 
+    // Windows CRLF line endings inside Memory.md and saved readings are preserved cleanly.
+    fs::write(vault.join("Memory.md"), third.replace('\n', "\r\n")).unwrap();
+    let crlf_rebuild = saver::rebuild_memory(vault, "v1").unwrap();
+    assert!(!crlf_rebuild.contains("Career?") && crlf_rebuild.contains("my words") && crlf_rebuild.contains("March 2025"));
+
     let prompt = saver::memory_for_prompt(vault).unwrap();
     assert!(prompt.contains("Money?") && prompt.contains("March 2025"));
     assert!(!prompt.contains("# Memory"));

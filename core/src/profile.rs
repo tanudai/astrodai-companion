@@ -87,10 +87,7 @@ pub fn load(root: &Path) -> Option<Settings> {
 
 /// Written to a temp file and renamed, so a crash never leaves half a settings file.
 pub fn save(root: &Path, s: &Settings) -> io::Result<()> {
-    fs::create_dir_all(root)?;
-    let tmp = root.join(".settings.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(s).expect("settings serialise"))?;
-    fs::rename(tmp, settings_path(root))
+    crate::fsutil::write_atomic(&settings_path(root), serde_json::to_string_pretty(s).expect("settings serialise"))
 }
 
 fn hash16(parts: &[&str]) -> String {
@@ -166,8 +163,7 @@ impl Birth {
 
 /// Free profiles keep their birth details beside the workspace, on this computer only.
 pub fn save_birth(chart_root: &Path, b: &Birth) -> io::Result<()> {
-    fs::create_dir_all(chart_root)?;
-    fs::write(chart_root.join("birth.json"), serde_json::to_string_pretty(b).expect("birth serialise"))
+    crate::fsutil::write_atomic(&chart_root.join("birth.json"), serde_json::to_string_pretty(b).expect("birth serialise"))
 }
 
 pub fn load_birth(chart_root: &Path) -> Option<Birth> {
@@ -177,8 +173,7 @@ pub fn load_birth(chart_root: &Path) -> Option<Birth> {
 /// The order's companion key, read from the chart file and kept beside that chart's workspace
 /// (used to check for corrected files). Never shown, never typed.
 pub fn save_key(chart_root: &Path, key: &str) -> io::Result<()> {
-    fs::create_dir_all(chart_root)?;
-    fs::write(chart_root.join("key"), key)
+    crate::fsutil::write_atomic(&chart_root.join("key"), key)
 }
 
 pub fn load_key(chart_root: &Path) -> Option<String> {

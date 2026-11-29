@@ -31,7 +31,7 @@ fn installed_skills_are_read_per_ai_with_name_and_description() {
     mk(".claude/skills", "humanizer", "---\nname: humanizer\ndescription: Remove signs of AI writing.\n---\nbody");
     mk(".claude/skills", "_hidden", "---\nname: _hidden\ndescription: x\n---\n");
     mk(".claude/skills", "no-front", "just text");
-    mk(".agents/skills", "grill-me", "---\nname: grill-me\ndescription: \"Interview me relentlessly.\"\n---\n");
+    mk(".agents/skills", "grill-me", "---\r\nname: grill-me\r\ndescription: \"Interview me relentlessly.\"\r\n---\r\n");
     let claude = skills::installed(home.path(), Provider::Claude);
     assert_eq!(claude.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["humanizer", "no-front"]);
     assert_eq!(claude[0].description, "Remove signs of AI writing.");

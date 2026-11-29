@@ -26,19 +26,20 @@ pub struct Command {
 /// Where each AI keeps the user's skills (checked on this Mac, 26 Nov 2026).
 pub fn skill_dirs(home: &Path, provider: Provider) -> Vec<PathBuf> {
     match provider {
-        Provider::Claude => vec![home.join(".claude/skills")],
-        Provider::Codex => vec![home.join(".agents/skills"), home.join(".codex/skills")],
+        Provider::Claude => vec![home.join(".claude").join("skills")],
+        Provider::Codex => vec![home.join(".agents").join("skills"), home.join(".codex").join("skills")],
     }
 }
 
 fn front(text: &str, key: &str) -> Option<String> {
-    let block = text.strip_prefix("---")?.split("\n---").next()?;
+    let norm = text.replace("\r\n", "\n");
+    let block = norm.strip_prefix("---\n")?.split("\n---").next()?;
     block.lines().find_map(|l| l.strip_prefix(&format!("{key}:")).map(|v| v.trim().trim_matches('"').to_string()))
 }
 
 fn short(s: &str) -> String {
     let s: String = s.chars().take(140).collect();
-    if s.len() < 140 { s } else { format!("{}…", s.trim_end()) }
+    if s.chars().count() < 140 { s } else { format!("{}…", s.trim_end()) }
 }
 
 /// Installed skills for this AI, by name. Hidden ones (name starting with "_") are left out.

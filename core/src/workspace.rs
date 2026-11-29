@@ -67,8 +67,8 @@ pub fn write_instructions(root: &Path, mode: Mode, language: &str) -> io::Result
     let v = current(root).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no version"))?;
     let dir = root.join("versions").join(v);
     let body = instructions(language, mode);
-    fs::write(dir.join("CLAUDE.md"), &body)?;
-    fs::write(dir.join("AGENTS.md"), &body)
+    crate::fsutil::write_atomic(&dir.join("CLAUDE.md"), &body)?;
+    crate::fsutil::write_atomic(&dir.join("AGENTS.md"), &body)
 }
 
 /// True when the current version already holds exactly this chart text (re-importing the same file).
@@ -79,7 +79,7 @@ pub fn same_as_current(root: &Path, text: &str) -> bool {
 /// Keeps the original PDF beside the text in the current version (buyers receive PDFs only).
 pub fn attach_pdf(root: &Path, bytes: &[u8]) -> io::Result<()> {
     let v = current(root).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no version"))?;
-    fs::write(root.join("versions").join(v).join("chart.pdf"), bytes)
+    crate::fsutil::write_atomic(&root.join("versions").join(v).join("chart.pdf"), bytes)
 }
 
 pub fn index(split: &Split) -> String {
@@ -123,8 +123,8 @@ fn next_version(root: &Path) -> String {
 /// A failure leaves the previous version current and removes the half-built one.
 pub fn build(root: &Path, chart: Option<&str>, mode: Mode, language: &str) -> Result<Built, BuildError> {
     fs::create_dir_all(root.join("versions"))?;
-    fs::create_dir_all(root.join("vault/Readings"))?;
-    fs::write(root.join("workspace.json"), format!("{{\"layout\":{LAYOUT_VERSION}}}\n"))?;
+    fs::create_dir_all(root.join("vault").join("Readings"))?;
+    crate::fsutil::write_atomic(&root.join("workspace.json"), format!("{{\"layout\":{LAYOUT_VERSION}}}\n"))?;
     let version = next_version(root);
     let staging = root.join("versions").join(format!(".{version}.staging"));
     let _ = fs::remove_dir_all(&staging);
@@ -160,9 +160,7 @@ pub fn build(root: &Path, chart: Option<&str>, mode: Mode, language: &str) -> Re
         }
     };
     let dir = root.join("versions").join(&version);
-    fs::rename(&staging, &dir)?;
-    let tmp = root.join(".current.tmp");
-    fs::write(&tmp, &version)?;
-    fs::rename(&tmp, root.join("current"))?;
+    crate::fsutil::rename_retry(&staging, &dir)?;
+    crate::fsutil::write_atomic(&root.join("current"), &version)?;
     Ok(Built { version, id, dir })
 }

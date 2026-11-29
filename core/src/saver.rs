@@ -33,7 +33,7 @@ fn slug(text: &str) -> String {
 }
 
 fn yaml(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " "))
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " "))
 }
 
 /// Writes `vault/Readings/<date> <slug>.md`. `stamp` is the local date-time, e.g. "2026-11-25 19:40".
@@ -58,9 +58,7 @@ pub fn save(vault: &Path, stamp: &str, question: &str, answer: &str, provider: &
         question.trim(),
         answer.trim()
     );
-    let tmp = dir.join(".saving.tmp");
-    fs::write(&tmp, body)?;
-    fs::rename(&tmp, &path)?;
+    crate::fsutil::write_atomic(&path, body)?;
     Ok(Saved { path })
 }
 
@@ -90,7 +88,7 @@ pub fn rebuild_memory(vault: &Path, current_version: &str) -> io::Result<String>
             if !name.ends_with(".md") || name.starts_with('.') {
                 continue;
             }
-            let text = fs::read_to_string(e.path())?;
+            let text = fs::read_to_string(e.path())?.replace("\r\n", "\n");
             if front(&text, "complete").as_deref() != Some("true") {
                 continue;
             }
@@ -112,7 +110,7 @@ pub fn rebuild_memory(vault: &Path, current_version: &str) -> io::Result<String>
     // - an app line they deleted stays deleted (remembered in .memory-hidden);
     // - an app line they rewrote keeps their wording (compared with .memory-last).
     let path = vault.join("Memory.md");
-    let existing = fs::read_to_string(&path).ok();
+    let existing = fs::read_to_string(&path).ok().map(|s| s.replace("\r\n", "\n"));
     let last = lines_by_link(&fs::read_to_string(vault.join(".memory-last")).unwrap_or_default());
     let mut hidden: Vec<String> = fs::read_to_string(vault.join(".memory-hidden")).unwrap_or_default().lines().map(String::from).filter(|l| !l.is_empty()).collect();
     let (current, notes) = match &existing {
@@ -152,9 +150,9 @@ pub fn rebuild_memory(vault: &Path, current_version: &str) -> io::Result<String>
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    fs::write(&path, &out)?;
-    fs::write(vault.join(".memory-last"), written)?;
-    fs::write(vault.join(".memory-hidden"), hidden.join("\n"))?;
+    crate::fsutil::write_atomic(&path, &out)?;
+    crate::fsutil::write_atomic(&vault.join(".memory-last"), written)?;
+    crate::fsutil::write_atomic(&vault.join(".memory-hidden"), hidden.join("\n"))?;
     Ok(out)
 }
 
@@ -174,7 +172,7 @@ fn lines_by_link(text: &str) -> Vec<(String, String)> {
 
 /// The note as the AI should see it with each question (plan S1-1): the whole file, already capped.
 pub fn memory_for_prompt(vault: &Path) -> Option<String> {
-    let text = fs::read_to_string(vault.join("Memory.md")).ok()?;
+    let text = fs::read_to_string(vault.join("Memory.md")).ok()?.replace("\r\n", "\n");
     let body = text.split_once("## From your readings").map(|(_, b)| b.trim()).unwrap_or(text.trim());
     (!body.replace(NOTES_HEADING, "").trim().is_empty()).then(|| body.to_string())
 }
@@ -185,18 +183,18 @@ pub fn memory_for_prompt(vault: &Path) -> Option<String> {
 /// The person's own dated notes about their life, sent with every question. Kept in the vault as
 /// plain Markdown so they can be edited in Obsidian.
 pub fn add_life_note(vault: &Path, date: &str, text: &str) -> io::Result<()> {
-    let text = text.trim().replace('\n', " ");
+    let text = text.trim().replace(['\n', '\r'], " ");
     if text.is_empty() {
         return Ok(());
     }
     fs::create_dir_all(vault)?;
     let path = vault.join("Life notes.md");
-    let mut body = fs::read_to_string(&path).unwrap_or_else(|_| "# Life notes\n\nWhat is happening in your life. These go to your AI with each question, so answers can be specific.\n\n".into());
+    let mut body = fs::read_to_string(&path).unwrap_or_else(|_| "# Life notes\n\nWhat is happening in your life. These go to your AI with each question, so answers can be specific.\n\n".into()).replace("\r\n", "\n");
     if !body.ends_with('\n') {
         body.push('\n');
     }
     body.push_str(&format!("- {date}: {text}\n"));
-    fs::write(path, body)
+    crate::fsutil::write_atomic(&path, body)
 }
 
 pub fn life_notes(vault: &Path) -> Vec<String> {
