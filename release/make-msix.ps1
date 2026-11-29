@@ -15,6 +15,7 @@ param(
     [string]$Publisher,
 
     [string]$PublisherDisplayName = "Astrodai",
+    [string]$DisplayName = "Astrodai Companion",
     [string]$Version = "0.1.0.0"
 )
 
@@ -61,7 +62,7 @@ $Manifest = @"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities">
   <Identity Name="$(& $esc $Name)" Publisher="$(& $esc $Publisher)" Version="$(& $esc $Version)" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Astrodai Companion</DisplayName>
+    <DisplayName>$(& $esc $DisplayName)</DisplayName>
     <PublisherDisplayName>$(& $esc $PublisherDisplayName)</PublisherDisplayName>
     <Logo>icons\StoreLogo.png</Logo>
   </Properties>
