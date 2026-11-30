@@ -11,6 +11,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -161,15 +162,29 @@ fn check_one(bin: Option<PathBuf>, provider: Provider) -> (AiCheck, Option<Strin
 struct Status {
     settings: Option<Settings>,
     mode: Option<Mode>,
+    births: HashMap<String, Birth>,
     ai: Vec<AiCheck>,
     obsidian_ok: bool,
     /// Obsidian is required (owner): the Setup screen stays until this is true.
     obsidian_installed: bool,
     obsidian_problem: Option<Problem>,
     vault: String,
+    detected_vaults: Vec<setup::DetectedVault>,
+    default_new_vault: String,
+}
+
+fn vault_root_of(app: &App, s: &Settings) -> PathBuf {
+    if let Some(p) = s.vault_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    app.root.join(&s.current).join("vault")
 }
 
 fn vault_of(app: &App, s: &Settings) -> PathBuf {
+    if let Some(p) = s.vault_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        let label = s.current_chart().map(|c| c.label.as_str()).unwrap_or(&s.current);
+        return PathBuf::from(p).join("Astrodai").join(profile::sanitize_vault_subpath(label));
+    }
     app.root.join(&s.current).join("vault")
 }
 
@@ -185,19 +200,36 @@ async fn status(app: State<'_, App>) -> Result<Status, ()> {
     if let Some(json) = mcp {
         *lock(&app.codex_servers) = setup::codex_mcp_names(&json);
     }
+    let vault_root = settings.as_ref().map(|s| vault_root_of(&app, s)).unwrap_or_else(|| app.root.join("vault"));
     let vault = settings.as_ref().map(|s| vault_of(&app, s)).unwrap_or_else(|| app.root.join("vault"));
+    // Windows-aware Obsidian detection (upstream helpers); vault-root check and vault list (local work).
     let installed = obsidian_installed(&app.home);
     let json = fs::read_to_string(obsidian_json_path(&app.home)).ok();
-    let obsidian = setup::check_obsidian(installed, json.as_deref(), &vault);
+    let obsidian = setup::check_obsidian(installed, json.as_deref(), &vault_root);
+    let detected_vaults = json.as_deref().map(setup::detected_vaults).unwrap_or_default();
+    let default_new_vault: String = app.root.join("Vault").to_string_lossy().into();
     *lock(&app.seen) = Some(Seen { claude: claude.version.clone(), codex: codex.version.clone(), obsidian_installed: installed });
+    let births = settings
+        .as_ref()
+        .map(|s| {
+            s.charts
+                .iter()
+                .filter(|c| c.mode == Mode::Free)
+                .filter_map(|c| profile::load_birth(&app.root.join(&c.folder)).map(|b| (c.folder.clone(), b)))
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(Status {
         mode: settings.as_ref().and_then(|s| s.current_chart().map(|c| c.mode)),
+        births,
         settings,
         ai: vec![claude, codex],
         obsidian_ok: obsidian.is_ok(),
         obsidian_installed: installed,
         obsidian_problem: obsidian.err().map(problem),
         vault: vault.to_string_lossy().into(),
+        detected_vaults,
+        default_new_vault,
     })
 }
 
@@ -212,7 +244,7 @@ fn add_chart(app: &App, folder: String, text: Option<&str>, mode: Mode, label: &
             workspace::BuildError::Io(io) => io_problem(io),
         })?;
     }
-    let mut s = profile::load(&app.root).unwrap_or(Settings { language: language.into(), provider, current: String::new(), charts: vec![] });
+    let mut s = profile::load(&app.root).unwrap_or(Settings { language: language.into(), provider, current: String::new(), charts: vec![], vault_path: None });
     s.language = language.into();
     s.provider = provider;
     s.add(Chart { folder, label: label.into(), mode });
@@ -246,17 +278,52 @@ fn add_person(app: State<App>, birth: Birth) -> Result<Settings, Problem> {
     add_free(&app, birth, &s.language, s.provider)
 }
 
-/// Connect a chart file: the PDF from the reading page (converted on this computer) or a .md.
-/// `data` is the file's bytes as base64.
+/// Settings → Your charts → Edit birth details for a free profile.
 #[tauri::command]
-fn import_file(app: State<App>, data: String, language: String, provider: Provider) -> Result<Settings, Problem> {
-    let bytes = decode_base64(&data).ok_or_else(|| problem(Code::FileNotAstrodai))?;
-    let text = sync::to_text(&bytes).map_err(|e| problem(setup::from_file(&e)))?;
+fn update_birth(app: State<App>, folder: String, birth: Birth) -> Result<Settings, Problem> {
+    birth.validate().map_err(|_| problem(Code::BirthDetailsInvalid))?;
+    let mut s = profile::load(&app.root).ok_or_else(|| problem(Code::WorkspaceNotWritable))?;
+    if !s.charts.iter().any(|c| c.folder == folder && c.mode == Mode::Free) {
+        return Err(problem(Code::FileNoData));
+    }
+    profile::save_birth(&app.root.join(&folder), &birth).map_err(io_problem)?;
+    let trimmed = birth.name.trim();
+    if !trimmed.is_empty() {
+        s.rename(&folder, trimmed);
+    }
+    profile::save(&app.root, &s).map_err(io_problem)?;
+    *app.session.lock().unwrap() = None;
+    Ok(s)
+}
+
+/// Connect a chart file: the PDF from the reading page (converted on this computer) or a .md.
+/// `data` is the file's bytes as base64. Runs PDF extraction off the main UI thread.
+#[tauri::command]
+async fn import_file(app: State<'_, App>, data: String, language: String, provider: Provider, upgrade_from: Option<String>) -> Result<Settings, Problem> {
+    let (bytes, text) = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<u8>, String), Problem> {
+        let bytes = decode_base64(&data).ok_or_else(|| problem(Code::FileNotAstrodai))?;
+        let text = sync::to_text(&bytes).map_err(|e| problem(setup::from_file(&e)))?;
+        Ok((bytes, text))
+    })
+    .await
+    .map_err(|_| problem(Code::FileNotAstrodai))??;
     let folder = licensed_folder(&text)?;
+    let prev = profile::load(&app.root);
+    let old_vault = upgrade_from
+        .as_deref()
+        .filter(|f| f.starts_with("f_") && *f != folder)
+        .and_then(|f| prev.as_ref().map(|p| {
+            let mut tmp = p.clone();
+            tmp.current = f.to_string();
+            vault_of(&app, &tmp)
+        }));
     let label = companion_core::chartfile::client_name(&text).unwrap_or_else(|| "Imported chart".into());
     // A chart already in the list keeps the name the user gave it.
-    let label = profile::load(&app.root).and_then(|s| s.charts.iter().find(|c| c.folder == folder).map(|c| c.label.clone())).unwrap_or(label);
+    let label = prev.and_then(|s| s.charts.iter().find(|c| c.folder == folder).map(|c| c.label.clone())).unwrap_or(label);
     let s = add_chart(&app, folder.clone(), Some(&text), Mode::Licensed, &label, &language, provider)?;
+    if let Some(from_vault) = old_vault {
+        copy_vault_contents(&from_vault, &vault_of(&app, &s));
+    }
     if bytes.starts_with(b"%PDF") {
         workspace::attach_pdf(&app.root.join(&folder), &bytes).map_err(io_problem)?;
     }
@@ -276,6 +343,8 @@ fn switch_chart(app: State<App>, folder: String) -> Result<Settings, Problem> {
     }
     s.current = folder;
     profile::save(&app.root, &s).map_err(io_problem)?;
+    let vault = vault_of(&app, &s);
+    let _ = ensure_starter_notes(&app, &s, &vault);
     Ok(s)
 }
 
@@ -283,7 +352,16 @@ fn switch_chart(app: State<App>, folder: String) -> Result<Settings, Problem> {
 #[tauri::command]
 fn rename_chart(app: State<App>, folder: String, label: String) -> Result<Settings, Problem> {
     let mut s = profile::load(&app.root).ok_or_else(|| problem(Code::WorkspaceNotWritable))?;
+    let old_label = s.charts.iter().find(|c| c.folder == folder).map(|c| c.label.clone());
     if s.rename(&folder, &label) {
+        if let (Some(base), Some(old_l)) = (s.vault_path.as_deref().map(str::trim).filter(|p| !p.is_empty()), old_label) {
+            let new_l = s.charts.iter().find(|c| c.folder == folder).map(|c| c.label.clone()).unwrap_or_default();
+            let old_dir = PathBuf::from(base).join("Astrodai").join(profile::sanitize_vault_subpath(&old_l));
+            let new_dir = PathBuf::from(base).join("Astrodai").join(profile::sanitize_vault_subpath(&new_l));
+            if old_dir != new_dir && old_dir.exists() && !new_dir.exists() {
+                let _ = fs::rename(&old_dir, &new_dir);
+            }
+        }
         profile::save(&app.root, &s).map_err(io_problem)?;
     }
     Ok(s)
@@ -359,8 +437,9 @@ async fn ask(window: Window, app: State<'_, App>, question: String) -> Result<An
     let servers = lock(&app.codex_servers).clone();
     let now = profile::now();
     let birth_line = if chart.mode == Mode::Free { profile::load_birth(&root).map(|b| b.line()) } else { None };
+    let vault = vault_of(&app, &s);
     // Life notes + memory of earlier readings, capped (plan S1-1, E3).
-    let context = saver::context_for_prompt(&root.join("vault"));
+    let context = saver::context_for_prompt(&vault);
     // "/name …" naming an installed skill runs it; the skill name must open the message.
     let installed = skills::installed(&app.home, s.provider);
     let route = skills::route(&question, &installed);
@@ -397,7 +476,6 @@ async fn ask(window: Window, app: State<'_, App>, question: String) -> Result<An
     if let Some(id) = out.session.clone() {
         *lock(&app.session) = Some((key, id));
     }
-    let vault = root.join("vault");
     let ai = match s.provider { Provider::Claude => "claude", Provider::Codex => "codex" };
     let stamp = format!("{} {}", now.stamp, now.zone);
     // One log line per answer: no question, answer or chart text (plan S8-8).
@@ -558,7 +636,9 @@ fn home_screen(app: State<App>) -> Option<Home> {
     let date = profile::now().date;
     let today = timing::today(&all, &date);
     let note = timing::today_note(&today);
-    let path = root.join("vault").join("Today.md");
+    let vault = vault_of(&app, &s);
+    let _ = fs::create_dir_all(&vault);
+    let path = vault.join("Today.md");
     if !fs::read_to_string(&path).map(|t| t.starts_with(&note.lines().next().unwrap_or("").to_string())).unwrap_or(false) {
         let _ = fs::write(&path, &note);
     }
@@ -724,7 +804,279 @@ fn readings(app: State<App>) -> Vec<Reading> {
 #[tauri::command]
 fn obsidian_url(app: State<App>) -> Option<String> {
     let s = profile::load(&app.root)?;
-    Some(setup::obsidian_open_url(&vault_of(&app, &s)))
+    Some(setup::obsidian_open_url(&vault_root_of(&app, &s)))
+}
+
+fn ensure_starter_notes(app: &App, s: &Settings, vault: &PathBuf) -> Result<(), Problem> {
+    fs::create_dir_all(vault.join("Readings")).map_err(io_problem)?;
+    if let Some(chart) = s.current_chart() {
+        if chart.mode == Mode::Free {
+            let note = vault.join("Birth details.md");
+            if !note.exists() {
+                if let Some(b) = profile::load_birth(&app.root.join(&chart.folder)) {
+                    let time = if b.time.trim().is_empty() { "Not known (12:00 used)".to_string() } else { b.time.trim().to_string() };
+                    let name_line = if b.name.trim().is_empty() { String::new() } else { format!("- **Name:** {}\n", b.name.trim()) };
+                    let body = format!(
+                        "# {} — Birth details (Free mode)\n\n{}- **Date:** {}\n- **Time:** {}\n- **Town:** {}\n\nSaved readings appear in `Readings/` and your dated notes live in `Life notes.md`.\n",
+                        chart.label, name_line, b.date.trim(), time, b.town.trim()
+                    );
+                    let _ = fs::write(&note, body);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Opens the current chart's Obsidian vault directly from Rust, creating a starter note for free
+/// charts so the vault is never empty when opened.
+#[tauri::command]
+fn open_obsidian(handle: tauri::AppHandle, app: State<App>) -> Result<(), Problem> {
+    use tauri_plugin_opener::OpenerExt;
+    let s = profile::load(&app.root).ok_or_else(|| problem(Code::WorkspaceNotWritable))?;
+    let vault = vault_of(&app, &s);
+    ensure_starter_notes(&app, &s, &vault)?;
+    let url = setup::obsidian_open_url(&vault_root_of(&app, &s));
+    if handle.opener().open_url(&url, None::<&str>).is_ok() {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if Command::new("open").arg(&url).status().map(|st| st.success()).unwrap_or(false) {
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    if Command::new("cmd").args(["/c", "start", "", &url]).status().map(|st| st.success()).unwrap_or(false) {
+        return Ok(());
+    }
+    Err(problem(Code::ObsidianNotInstalled))
+}
+
+fn copy_vault_contents(from: &PathBuf, to: &PathBuf) {
+    if from == to || !from.exists() {
+        return;
+    }
+    let _ = fs::create_dir_all(to.join("Readings"));
+    for name in ["Life notes.md", "Memory.md", "Today.md", "Birth details.md"] {
+        let src = from.join(name);
+        let dst = to.join(name);
+        if src.is_file() && !dst.exists() {
+            let _ = fs::copy(&src, &dst);
+        }
+    }
+    if let Ok(entries) = fs::read_dir(from.join("Readings")) {
+        for e in entries.flatten() {
+            let src = e.path();
+            let dst = to.join("Readings").join(e.file_name());
+            if src.is_file() && !dst.exists() {
+                let _ = fs::copy(&src, &dst);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn set_obsidian_vault(app: State<App>, path: Option<String>, create: bool) -> Result<Settings, Problem> {
+    let mut s = profile::load(&app.root).ok_or_else(|| problem(Code::WorkspaceNotWritable))?;
+    let old_vault = vault_of(&app, &s);
+    let next_path = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    if let Some(base) = next_path.as_deref() {
+        let root = PathBuf::from(base);
+        if create {
+            fs::create_dir_all(&root).map_err(io_problem)?;
+            let welcome = root.join("Welcome.md");
+            if !welcome.exists() {
+                let _ = fs::write(&welcome, "# Astrodai Vault\n\nYour chart readings, life notes, and daily timelines live in `Astrodai/`.\n");
+            }
+        } else if !root.is_dir() {
+            return Err(problem(Code::WorkspaceNotWritable));
+        }
+    }
+    s.vault_path = next_path;
+    profile::save(&app.root, &s).map_err(io_problem)?;
+    let vault = vault_of(&app, &s);
+    copy_vault_contents(&old_vault, &vault);
+    ensure_starter_notes(&app, &s, &vault)?;
+    Ok(s)
+}
+
+#[tauri::command]
+async fn pick_obsidian_folder() -> Result<Option<String>, Problem> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = tauri::async_runtime::spawn_blocking(|| {
+            Command::new("osascript")
+                .args(["-e", "POSIX path of (choose folder with prompt \"Choose an Obsidian vault folder\")"])
+                .output()
+        })
+        .await
+        .map_err(|_| problem(Code::WorkspaceNotWritable))?
+        .map_err(io_problem)?;
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
+            return Ok((!p.is_empty()).then_some(p));
+        }
+        return Ok(None);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Choose an Obsidian vault folder'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }";
+        let out = tauri::async_runtime::spawn_blocking(move || {
+            Command::new("powershell").args(["-NoProfile", "-Command", script]).output()
+        })
+        .await
+        .map_err(|_| problem(Code::WorkspaceNotWritable))?
+        .map_err(io_problem)?;
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches(['\\', '/']).to_string();
+            return Ok((!p.is_empty()).then_some(p));
+        }
+        return Ok(None);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let out = tauri::async_runtime::spawn_blocking(|| {
+            Command::new("zenity").args(["--file-selection", "--directory", "--title=Choose an Obsidian vault folder"]).output()
+                .or_else(|_| Command::new("kdialog").args(["--getexistingdirectory", "."]).output())
+        })
+        .await
+        .map_err(|_| problem(Code::WorkspaceNotWritable))?
+        .map_err(io_problem)?;
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
+            return Ok((!p.is_empty()).then_some(p));
+        }
+        Ok(None)
+    }
+}
+
+// ---------- DIY sandboxed widgets (~/Documents/Astrodai/diy) ----------
+
+#[derive(Serialize)]
+struct DiyWidget {
+    file: String,
+    title: String,
+    html: String,
+}
+
+fn diy_dir(app: &App) -> PathBuf {
+    app.root.join("diy")
+}
+
+fn read_diy_widgets(dir: &PathBuf) -> Vec<DiyWidget> {
+    let mut out: Vec<DiyWidget> = fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".html"))
+                .filter_map(|e| {
+                    let file = e.file_name().to_string_lossy().to_string();
+                    let html = fs::read_to_string(e.path()).ok()?;
+                    let title = file.trim_end_matches(".html").replace('-', " ");
+                    Some(DiyWidget { file, title, html })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| a.file.cmp(&b.file));
+    out
+}
+
+#[tauri::command]
+fn diy_list(app: State<App>) -> Vec<DiyWidget> {
+    let dir = diy_dir(&app);
+    let _ = fs::create_dir_all(&dir);
+    read_diy_widgets(&dir)
+}
+
+const WIDGET_BRIDGE: &str = r#"<script>
+(function(){
+  var file = location.pathname.replace(/^\/+/, '');
+  window.ASTRODAI = window.ASTRODAI || {};
+  window.ASTRODAI_API = {
+    copy: function(text){ parent.postMessage({ type: 'astrodai:clipboard', text: String(text || '') }, '*'); return Promise.resolve(); },
+    saveState: function(value){ parent.postMessage({ type: 'astrodai:storage:set', file: file, value: value }, '*'); },
+    ask: function(question){ parent.postMessage({ type: 'astrodai:ask', question: String(question || '') }, '*'); }
+  };
+  window.addEventListener('message', function(e){
+    if (e.data && e.data.type === 'astrodai:init') {
+      window.ASTRODAI = e.data.ctx || {};
+      window.ASTRODAI_STATE = e.data.state || null;
+      window.dispatchEvent(new CustomEvent('astrodai:ready', { detail: window.ASTRODAI }));
+    }
+  });
+  window.addEventListener('error', function(e){
+    parent.postMessage({ type: 'astrodai:error', file: file, message: e.message || 'Widget script error' }, '*');
+  });
+  window.addEventListener('load', function(){
+    parent.postMessage({ type: 'astrodai:resize', file: file, height: document.documentElement.scrollHeight }, '*');
+  });
+})();
+</script>"#;
+
+fn with_widget_bridge(html: &str) -> String {
+    if let Some(i) = html.to_lowercase().find("<head>") {
+        let mut out = String::with_capacity(html.len() + WIDGET_BRIDGE.len() + 1);
+        out.push_str(&html[..i + 6]);
+        out.push_str(WIDGET_BRIDGE);
+        out.push_str(&html[i + 6..]);
+        out
+    } else {
+        format!("<!doctype html><html><head><meta charset=\"utf-8\">{WIDGET_BRIDGE}</head><body>{html}</body></html>")
+    }
+}
+fn strip_code_fences(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest.find('\n').map(|i| &rest[i + 1..]).unwrap_or(rest);
+        if let Some(end) = after_lang.rfind("```") {
+            return after_lang[..end].trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+#[tauri::command]
+fn diy_save(app: State<App>, name: String, html: String) -> Result<Vec<DiyWidget>, Problem> {
+    let dir = diy_dir(&app);
+    fs::create_dir_all(&dir).map_err(io_problem)?;
+    let slug: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .chars()
+        .take(50)
+        .collect();
+    let base = if slug.is_empty() { "widget".to_string() } else { slug };
+    let mut candidate = format!("{base}.html");
+    let mut n = 2u32;
+    while dir.join(&candidate).exists() {
+        candidate = format!("{base}-{n}.html");
+        n += 1;
+    }
+    fs::write(dir.join(&candidate), strip_code_fences(&html)).map_err(io_problem)?;
+    Ok(read_diy_widgets(&dir))
+}
+
+#[tauri::command]
+fn diy_remove(app: State<App>, file: String) -> Result<Vec<DiyWidget>, Problem> {
+    let dir = diy_dir(&app);
+    let safe = PathBuf::from(&file).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if safe.ends_with(".html") {
+        let p = dir.join(&safe);
+        if p.exists() {
+            fs::remove_file(p).map_err(io_problem)?;
+        }
+    }
+    Ok(read_diy_widgets(&dir))
+}
+
+#[tauri::command]
+fn diy_folder(app: State<App>) -> Result<String, Problem> {
+    let dir = diy_dir(&app);
+    fs::create_dir_all(&dir).map_err(io_problem)?;
+    Ok(dir.to_string_lossy().into())
 }
 
 #[derive(Serialize)]
@@ -761,6 +1113,24 @@ fn main() {
     let root = home.join("Documents").join("Astrodai");
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .register_uri_scheme_protocol("astrodai-widget", |ctx, req| {
+            let app = ctx.app_handle().state::<App>();
+            let raw_name = req.uri().path().trim_start_matches('/');
+            let safe = PathBuf::from(raw_name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let body = if safe.ends_with(".html") {
+                fs::read_to_string(diy_dir(&app).join(&safe))
+                    .map(|h| with_widget_bridge(&h))
+                    .unwrap_or_else(|_| "<!doctype html><html><body>Widget not found</body></html>".into())
+            } else {
+                "<!doctype html><html><body>Invalid widget</body></html>".into()
+            };
+            tauri::http::Response::builder()
+                .status(200)
+                .header("Content-Type", "text/html; charset=utf-8")
+                .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none';")
+                .body(body.into_bytes())
+                .unwrap()
+        })
         .manage(App {
             root,
             home,
@@ -771,7 +1141,7 @@ fn main() {
             seen: Mutex::new(None),
             install_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
         })
-        .invoke_handler(tauri::generate_handler![status, continue_free, add_person, switch_chart, rename_chart, remove_chart, set_language, import_file, set_provider, install_recipe, install_tool, stop_install, ask, fix, stop, sync_charts, add_life_note, life_notes, home_screen, commands, diagnostics, save_share, readings, obsidian_url, help])
+        .invoke_handler(tauri::generate_handler![status, continue_free, add_person, update_birth, switch_chart, rename_chart, remove_chart, set_language, import_file, set_provider, install_recipe, install_tool, stop_install, ask, fix, stop, sync_charts, add_life_note, life_notes, home_screen, commands, diagnostics, save_share, readings, obsidian_url, open_obsidian, set_obsidian_vault, pick_obsidian_folder, diy_list, diy_save, diy_remove, diy_folder, help])
         .build(tauri::generate_context!())
         .expect("error while running Astrodai Companion")
         .run(|handle, event| {

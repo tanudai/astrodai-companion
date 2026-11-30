@@ -1,9 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Component, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { api, fileBase64, isProblem, type InstallOutcome, type Tool, type Action, type Answer, type Birth, type Change, type Problem, type Provider, type Reading, type Settings, type Status } from './api';
 import { LANGUAGE_NAME, LIBRARY, STRINGS, type Lang } from './strings';
 import { Markdown } from './markdown';
 import { card } from './share';
+import { DiyView } from './DiyView';
+import { ObsidianModal, ObsidianVaultPanel } from './ObsidianModal';
 import type { Commands, Home, Period } from './api';
+
+type IconName = 'star' | 'ask' | 'saved' | 'diy' | 'obsidian' | 'addons' | 'settings';
+function Icon({ name }: { name: IconName }) {
+  const p = { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };
+  switch (name) {
+    case 'star': return <svg {...p}><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4" /></svg>;
+    case 'ask': return <svg {...p}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>;
+    case 'saved': return <svg {...p}><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>;
+    case 'diy': return <svg {...p}><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z" /></svg>;
+    case 'obsidian': return <svg {...p}><polygon points="12 2 19 8.5 16 21 6 19 4 9.5 12 2" /></svg>;
+    case 'addons': return <svg {...p}><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>;
+    case 'settings': return <svg {...p}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>;
+  }
+}
 
 const LORD: Record<string, [string, string]> = { Ke: ['Ketu', 'केतु'], Ve: ['Venus', 'शुक्र'], Su: ['Sun', 'सूर्य'], Mo: ['Moon', 'चंद्र'], Ma: ['Mars', 'मंगल'], Ra: ['Rahu', 'राहु'], Ju: ['Jupiter', 'गुरु'], Sa: ['Saturn', 'शनि'], Me: ['Mercury', 'बुध'] };
 const lordName = (c: string, lang: Lang) => (LORD[c] ? LORD[c][lang === 'hi' ? 1 : 0] : c);
@@ -69,6 +85,58 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : typeof e === '
 const langOf = (s: Settings | null | undefined): Lang => (s?.language === 'Hindi' ? 'hi' : 'en');
 const PROVIDER_NAME: Record<Provider, string> = { claude: 'Claude Code', codex: 'Codex (ChatGPT)' };
 
+/** Celestial orbital loader for initial load, AI thinking, and file import. */
+function Loader({ label, size = 'md' }: { label?: string; size?: 'sm' | 'md' | 'lg' }) {
+  return (
+    <span className={`loader loader--${size}`} role="status">
+      <svg className="loader__svg" viewBox="0 0 40 40" aria-hidden="true">
+        <circle className="loader__ring" cx="20" cy="20" r="17" />
+        <circle className="loader__ring loader__ring--inner" cx="20" cy="20" r="11" />
+        <path className="loader__star" d="M20 6v28M6 20h28M10.1 10.1l19.8 19.8M29.9 10.1L10.1 29.9" />
+        <circle className="loader__core" cx="20" cy="20" r="2.6" />
+      </svg>
+      {label && <span className="loader__label">{label}</span>}
+    </span>
+  );
+}
+
+/** Opens a file picker for a paid chart (.pdf or .md) and imports it immediately. */
+function ConnectFileButton({ lang, language, provider, onImported, label, className = '', upgradeFrom, compact = false }: { lang: Lang; language: string; provider: Provider; onImported: () => void; label?: string; className?: string; upgradeFrom?: string; compact?: boolean }) {
+  const t = STRINGS[lang];
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const pick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    setBusy(true); setErr(null);
+    try { await api.importFile(await fileBase64(f), language, provider, upgradeFrom); onImported(); }
+    catch (ex) { setErr(isProblem(ex) ? ex.what : `${t.unexpected} ${errText(ex)}`); }
+    finally { setBusy(false); }
+  };
+  return (
+    <>
+      <input ref={input} type="file" accept=".pdf,.md,application/pdf,text/markdown" hidden disabled={busy} onChange={pick} />
+      <button type="button" className={className} disabled={busy} onClick={() => input.current?.click()}>
+        {busy ? <Loader size="sm" label={compact ? undefined : t.reading} /> : (label ?? t.connectFile)}
+      </button>
+      {err && <span className="err" role="alert">{err}</span>}
+    </>
+  );
+}
+
+function orderCompleteUrl(birth?: Birth | null): string {
+  const q = new URLSearchParams({ file: 'complete', ref: 'companion' });
+  if (birth) {
+    if (birth.name.trim()) q.set('name', birth.name.trim());
+    if (birth.date) q.set('birthDate', birth.date);
+    if (birth.time) q.set('birthTime', birth.time);
+    if (birth.town.trim()) q.set('birthPlace', birth.town.trim());
+  }
+  return `https://astrodai.com/order/?${q.toString()}`;
+}
+
 /** One fixed installer (Setup screen): command shown first, then Install → live output, Stop,
  *  result. No typing; the recipe lives in the app (core install.rs). */
 function InstallBox({ tool, lang, fallback, onDone }: { tool: Tool; lang: Lang; fallback: string; onDone: () => void }) {
@@ -113,7 +181,7 @@ function InstallBox({ tool, lang, fallback, onDone }: { tool: Tool; lang: Lang; 
 const INSTALL_PAGE: Record<Tool, string> = { claude: 'https://code.claude.com/docs/en/setup', codex: 'https://developers.openai.com/codex/cli', obsidian: 'https://obsidian.md/download' };
 
 /** Every problem shows what / why / fix, the help page, and the two AI help buttons (HELP-2). */
-function ProblemCard({ problem, step, lang, provider = null, onFixed }: { problem: Problem; step: string; lang: Lang; provider?: Provider | null; onFixed?: () => void }) {
+function ProblemCard({ problem, step, lang, provider = null, onFixed, connect }: { problem: Problem; step: string; lang: Lang; provider?: Provider | null; onFixed?: () => void; connect?: { language: string; provider: Provider; onImported: () => void; upgradeFrom?: string; birth?: Birth | null } }) {
   const t = STRINGS[lang];
   const [copied, setCopied] = useState(false);
   const [note, setNote] = useState('');
@@ -132,6 +200,12 @@ function ProblemCard({ problem, step, lang, provider = null, onFixed }: { proble
       <strong>{problem.what}</strong>{problem.detail && <span className="muted"> · {problem.detail}</span>}
       <p>{problem.why}</p>
       <p><b>{problem.fix}</b></p>
+      {problem.code === 'free_limit_reached' && connect && (
+        <div className="row">
+          <ConnectFileButton lang={lang} language={connect.language} provider={connect.provider} upgradeFrom={connect.upgradeFrom} onImported={connect.onImported} className="primary" />
+          <button onClick={() => api.open(orderCompleteUrl(connect.birth))}>{t.unlock}</button>
+        </div>
+      )}
       {(() => {
         const tool: Tool | null = problem.action === 'get_obsidian' ? 'obsidian' : problem.action === 'install' && provider ? provider : null;
         if (tool) return <InstallBox tool={tool} lang={lang} fallback={INSTALL_PAGE[tool]} onDone={onFixed ?? (() => {})} />;
@@ -149,15 +223,15 @@ function ProblemCard({ problem, step, lang, provider = null, onFixed }: { proble
 }
 
 /** Free mode's birth details (plan FREE-1). Checked here for quick hints; the Rust side checks again. */
-function BirthForm({ lang, busy, onSubmit }: { lang: Lang; busy: boolean; onSubmit: (b: Birth) => void }) {
+function BirthForm({ lang, busy, onSubmit, onCancel, cancelLabel, initial }: { lang: Lang; busy: boolean; onSubmit: (b: Birth) => void; onCancel?: () => void; cancelLabel?: string; initial?: Birth }) {
   const t = STRINGS[lang];
-  const [b, setB] = useState<Birth>({ name: '', date: '', time: '', town: '' });
-  const [unknown, setUnknown] = useState(false);
+  const [b, setB] = useState<Birth>(initial ?? { name: '', date: '', time: '', town: '' });
+  const [unknown, setUnknown] = useState(initial ? initial.time.trim() === '' : false);
   const [tried, setTried] = useState(false);
   const bad = {
     date: !/^\d{4}-\d{2}-\d{2}$/.test(b.date) || b.date < '1900-01-01' || b.date > '2099-12-31',
     time: !unknown && !/^\d{2}:\d{2}$/.test(b.time),
-    town: b.town.trim().length < 2,
+    town: b.town.trim().length < 2 || b.town.trim().length > 120,
   };
   const ok = !bad.date && !bad.time && !bad.town;
   const set = (k: keyof Birth) => (e: React.ChangeEvent<HTMLInputElement>) => setB({ ...b, [k]: e.target.value });
@@ -169,8 +243,11 @@ function BirthForm({ lang, busy, onSubmit }: { lang: Lang; busy: boolean; onSubm
       <label className="field">{t.dateLabel}<input type="date" value={b.date} onChange={set('date')} min="1900-01-01" max="2099-12-31" aria-invalid={tried && bad.date} />{tried && bad.date && <span className="err">{t.errDate}</span>}</label>
       <label className="field">{t.timeLabel}<input type="time" value={b.time} onChange={set('time')} disabled={unknown} aria-invalid={tried && bad.time} />{tried && bad.time && <span className="err">{t.errTime}</span>}</label>
       <label className="check"><input type="checkbox" checked={unknown} onChange={(e) => setUnknown(e.target.checked)} /> {t.timeUnknown}</label>
-      <label className="field">{t.townLabel}<input value={b.town} onChange={set('town')} placeholder={t.townHint} aria-invalid={tried && bad.town} />{tried && bad.town && <span className="err">{t.errTown}</span>}</label>
-      <div className="row end"><button className="primary" disabled={busy}>{t.saveBirth}</button></div>
+      <label className="field">{t.townLabel}<input value={b.town} maxLength={120} onChange={set('town')} placeholder={t.townHint} aria-invalid={tried && bad.town} />{tried && bad.town && <span className="err">{t.errTown}</span>}</label>
+      <div className="row end">
+        {onCancel && <button type="button" disabled={busy} onClick={onCancel}>{cancelLabel ?? t.cancel}</button>}
+        <button className="primary" disabled={busy}>{t.saveBirth}</button>
+      </div>
     </form>
   );
 }
@@ -195,7 +272,10 @@ function FirstRun({ status, onDone, refresh }: { status: Status; onDone: (sync?:
   return (
     <main className="setup">
       <section className="card">
-        <p className="muted">{step + 1} / 3</p>
+        <div className="steps-bar" aria-hidden="true">
+          {[0, 1, 2].map((n) => <span key={n} className={n <= step ? 'on' : ''} />)}
+        </div>
+        <p className="muted small">{step + 1} / 3</p>
         {step === 0 && (<>
           <h1>{t.languageTitle}</h1>
           <p className="muted">{t.languageNote}</p>
@@ -222,6 +302,7 @@ function FirstRun({ status, onDone, refresh }: { status: Status; onDone: (sync?:
           </ul>
           <p className="muted small">{t.privacy}</p>
           <div className="row end">
+            <button onClick={() => setStep(0)}>{t.back}</button>
             <button onClick={refresh}>{t.recheck}</button>
             <button className="primary" disabled={(!provider && ready.length === 0) || !status.obsidian_installed} onClick={() => { if (!provider && ready[0]) setProvider(ready[0].provider); setStep(2); }}>→</button>
           </div>
@@ -231,15 +312,18 @@ function FirstRun({ status, onDone, refresh }: { status: Status; onDone: (sync?:
           <label className="field">{t.fileLabel}
             <input type="file" accept=".pdf,.md,application/pdf,text/markdown" disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) run(async () => { await api.importFile(await fileBase64(f), language, provider); onDone(true); }); }} />
           </label>
-          {busy ? <p role="status">{t.reading}</p> : <p className="muted small">{t.fileNote}</p>}
+          {busy ? <Loader size="sm" label={t.reading} /> : <p className="muted small">{t.fileNote}</p>}
           <hr />
           <p className="muted">{t.freeNote}</p>
-          <button disabled={busy} onClick={() => setFree(true)}>{t.continueFree}</button>
+          <div className="row between">
+            <button disabled={busy} onClick={() => { setProblem(null); setOther(''); setStep(1); }}>{t.back}</button>
+            <button disabled={busy} onClick={() => { setProblem(null); setOther(''); setFree(true); }}>{t.continueFree}</button>
+          </div>
           {problem && <ProblemCard problem={problem} step="chart file" lang={lang} />}
           {other && <p className="err" role="alert">{t.unexpected} {other}</p>}
         </>)}
         {step === 2 && provider && free && (<>
-          <BirthForm lang={lang} busy={busy} onSubmit={(b) => run(async () => { await api.continueFree(language, provider, b); onDone(); })} />
+          <BirthForm lang={lang} busy={busy} onCancel={() => { setFree(false); setProblem(null); setOther(''); }} cancelLabel={t.back} onSubmit={(b) => run(async () => { await api.continueFree(language, provider, b); onDone(); })} />
           {problem && <ProblemCard problem={problem} step="birth details" lang={lang} />}
           {other && <p className="err" role="alert">{t.unexpected} {other}</p>}
         </>)}
@@ -249,21 +333,33 @@ function FirstRun({ status, onDone, refresh }: { status: Status; onDone: (sync?:
   );
 }
 
-function AskView({ mode, lang, refresh, provider, other }: { mode: 'free' | 'licensed'; lang: Lang; refresh: () => void; provider: Provider; other: Provider | null }) {
+function AskView({ mode, lang, language, refresh, onSync, provider, other, birth, currentFolder, initialQuestion, onClearInitial }: { mode: 'free' | 'licensed'; lang: Lang; language: string; refresh: () => void; onSync: () => void; provider: Provider; other: Provider | null; birth?: Birth | null; currentFolder?: string; initialQuestion?: string; onClearInitial?: () => void }) {
   const t = STRINGS[lang];
-  const [question, setQuestion] = useState('');
+  const [question, setQuestion] = useState(initialQuestion ?? '');
   const [asked, setAsked] = useState('');
   const [progress, setProgress] = useState('');
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [busy, setBusy] = useState(false);
   const [home, setHome] = useState<Home | null>(null);
+  const [slashIdx, setSlashIdx] = useState(0);
   const box = useRef<HTMLTextAreaElement>(null);
   const answerRef = useRef<HTMLDivElement>(null);
   const [cmds, setCmds] = useState<Commands>({ shortcuts: [], skills: [] });
+  useEffect(() => {
+    if (initialQuestion) {
+      setQuestion(initialQuestion);
+      box.current?.focus();
+      onClearInitial?.();
+    }
+  }, [initialQuestion, onClearInitial]);
   useEffect(() => { api.commands().then(setCmds).catch(() => {}); }, [mode, provider]);
-  // "/" menu: shown while the first word is being typed.
-  const slash = /^\/([\w:-]*)$/.exec(question.trim());
+  // "/" menu: shown while the first word is being typed (closes once a space follows).
+  const slash = !/\s$/.test(question) ? /^\/([\w:-]*)$/.exec(question.trimStart()) : null;
   const match = (c: { name: string }) => !slash || c.name.startsWith(slash[1]);
+  const visibleShortcuts = slash ? cmds.shortcuts.filter(match).slice(0, 8) : [];
+  const visibleSkills = slash ? cmds.skills.filter(match).slice(0, 12) : [];
+  const visibleCmds = [...visibleShortcuts, ...visibleSkills];
+  useEffect(() => { setSlashIdx(0); }, [question]);
   const pick = (name: string) => { setQuestion(`/${name} `); box.current?.focus(); };
   useEffect(() => { if (answer) answerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [answer]);
   useEffect(() => { if (mode === 'licensed') api.home().then(setHome).catch(() => setHome(null)); else setHome(null); }, [mode]);
@@ -279,9 +375,20 @@ function AskView({ mode, lang, refresh, provider, other }: { mode: 'free' | 'lic
   }, [busy, refresh, t]);
   const send = useCallback(() => run(question), [run, question]);
   // Plan limit: re-ask the same question with the other AI, if it passed its check (plan S2-5).
-  const switchAndRetry = async () => { if (!other) return; await api.setProvider(other); refresh(); await run(asked); };
+  const switchAndRetry = async () => {
+    if (!other || busy) return;
+    try { await api.setProvider(other); refresh(); await run(asked); }
+    catch (e) { setAnswer({ text: isProblem(e) ? null : `${t.unexpected} ${errText(e)}`, usage: null, saved: null, incomplete: false, problem: isProblem(e) ? e : null }); }
+  };
+  const onImported = () => { refresh(); onSync(); };
 
   const onKey = (e: React.KeyboardEvent) => {
+    if (slash && visibleCmds.length > 0) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIdx((i) => (i + 1) % visibleCmds.length); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIdx((i) => (i - 1 + visibleCmds.length) % visibleCmds.length); return; }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pick(visibleCmds[slashIdx]?.name ?? visibleCmds[0].name); return; }
+      if (e.key === 'Escape') { e.preventDefault(); setQuestion(''); return; }
+    }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); send(); }
     if (e.key === 'Escape' && busy) api.stop();
   };
@@ -290,40 +397,57 @@ function AskView({ mode, lang, refresh, provider, other }: { mode: 'free' | 'lic
     <section className="ask" onKeyDown={onKey}>
       {home && <HomeTop home={home} lang={lang} onAsk={(q) => { setQuestion(q); box.current?.focus(); }} />}
       <div className="askbox">
-        <textarea ref={box} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={t.askPlaceholder} rows={3} aria-label={t.askPlaceholder} />
-        {slash && (cmds.shortcuts.some(match) || cmds.skills.some(match)) && (
-          <div className="slash" role="listbox">
-            {cmds.shortcuts.some(match) && <p className="group">{t.fromChart}</p>}
-            {cmds.shortcuts.filter(match).slice(0, 8).map((c) => <button key={'s' + c.name} role="option" onClick={() => pick(c.name)}><code>/{c.name}</code> <span className="muted small">{c.description}</span></button>)}
-            {cmds.skills.some(match) && <p className="group">{t.yourSkills.replace('{ai}', PROVIDER_NAME[provider])} <span className="muted small">· {t.skillNote.replace('{ai}', PROVIDER_NAME[provider])}</span></p>}
-            {cmds.skills.filter(match).slice(0, 12).map((c) => <button key={'k' + c.name} role="option" onClick={() => pick(c.name)}><code>/{c.name}</code> <span className="muted small">{c.description}</span></button>)}
-          </div>
-        )}
+        <div className="askinput">
+          <textarea ref={box} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={t.askPlaceholder} rows={3} aria-label={t.askPlaceholder} />
+          {slash && visibleCmds.length > 0 && (
+            <div className="slash" role="listbox">
+              {visibleShortcuts.length > 0 && <p className="group">{t.fromChart}</p>}
+              {visibleShortcuts.map((c, idx) => <button key={'s' + c.name} role="option" aria-selected={idx === slashIdx} className={idx === slashIdx ? 'on' : ''} onClick={() => pick(c.name)}><code>/{c.name}</code> <span className="muted small">{c.description}</span></button>)}
+              {visibleSkills.length > 0 && <p className="group">{t.yourSkills.replace('{ai}', PROVIDER_NAME[provider])} <span className="muted small">· {t.skillNote.replace('{ai}', PROVIDER_NAME[provider])}</span></p>}
+              {visibleSkills.map((c, idx) => { const pos = visibleShortcuts.length + idx; return <button key={'k' + c.name} role="option" aria-selected={pos === slashIdx} className={pos === slashIdx ? 'on' : ''} onClick={() => pick(c.name)}><code>/{c.name}</code> <span className="muted small">{c.description}</span></button>; })}
+            </div>
+          )}
+        </div>
         <div className="row between">
           <span className="muted small">{t.shortcuts}</span>
           {busy ? <button onClick={() => api.stop()}>{t.stop}</button> : <button className="primary" disabled={!question.trim()} onClick={send}>{t.askButton}</button>}
         </div>
       </div>
+      {mode === 'free' && (
+        <div className="note freebar">
+          {birth && <div className="muted small">{birth.date} · {birth.time || t.birthTimeUnknown} · {birth.town}</div>}
+          <span>{t.freeNote}</span>
+          <div className="row">
+            <ConnectFileButton lang={lang} language={language} provider={provider} upgradeFrom={currentFolder} onImported={onImported} className="primary" />
+            <button className="link" onClick={() => api.open(orderCompleteUrl(birth))}>{t.unlock}</button>
+          </div>
+        </div>
+      )}
       <LifeNotes lang={lang} />
-      {busy && <div className="answer"><p className="muted">{asked}</p><p>{progress || t.working}</p></div>}
+      {busy && (
+        <div className="answer is-loading">
+          <p className="muted">{asked}</p>
+          <Loader size="md" label={progress || t.working} />
+          <div className="skeleton" aria-hidden="true"><span /><span /><span /></div>
+        </div>
+      )}
       {!busy && answer && (
         <div className="answer" ref={answerRef}>
           <p className="muted">{asked}</p>
           {answer.text && <div className="text" aria-live="polite"><Markdown text={answer.text} onLink={(u) => api.open(u)} /></div>}
           {answer.incomplete && answer.text && answer.problem?.code !== 'ai_stopped' && <p className="muted small">{t.incomplete}</p>}
           {answer.saved && <p className="muted small">✓ {t.savedTo} · {t.usage}: {answer.usage ? `${answer.usage.input_tokens + answer.usage.cached_input_tokens} in / ${answer.usage.output_tokens} out${answer.usage.cost_usd != null ? ` · ~$${answer.usage.cost_usd.toFixed(2)} list` : ''}` : t.notReported}</p>}
-          {answer.problem?.code === 'ai_stopped' ? <p className="muted small">{t.stopped}</p> : answer.problem && <ProblemCard problem={answer.problem} step="asking" lang={lang} />}
+          {answer.problem?.code === 'ai_stopped' ? <p className="muted small">{t.stopped}</p> : answer.problem && <ProblemCard problem={answer.problem} step="asking" lang={lang} connect={{ language, provider, onImported, upgradeFrom: currentFolder, birth }} />}
           {answer.problem?.code === 'ai_usage_limit' && other && <div className="row"><button className="primary" onClick={switchAndRetry}>{t.askWithOther.replace('{ai}', PROVIDER_NAME[other])}</button></div>}
         </div>
       )}
-      {!busy && !answer && (
-        <details className="library" open={mode === 'free'}>
+      {!busy && (
+        <details className="library" open={mode === 'free' && !answer}>
           <summary><h2>{t.libraryTitle}</h2></summary>
           <p className="muted">{t.libraryNote}</p>
           {LIBRARY[lang].map((g) => (
             <div key={g.area}><h3>{g.area}</h3><div className="chips">{g.questions.map((q) => <button key={q} className="chip" onClick={() => { setQuestion(q); box.current?.focus(); }}>{q}</button>)}</div></div>
           ))}
-          {mode === 'free' && <p className="note">{t.freeNote} <button className="link" onClick={() => api.open('https://astrodai.com/files/complete/')}>{t.unlock}</button></p>}
         </details>
       )}
     </section>
@@ -357,10 +481,12 @@ function ReadingsView({ lang }: { lang: Lang }) {
   return (
     <section className="readings">
       {failed && <p className="err" role="alert">{STRINGS[lang].shareFailed} {failed}</p>}
-      {items.map((r) => (
+      {items.map((r) => {
+        const title = /question: "(.*)"/.exec(r.text)?.[1]?.replace(/\\"/g, '"') ?? r.file.replace(/\.md$/, '');
+        return (
         <article key={r.file} className="reading">
           <div className="row between">
-            <button className="link" onClick={() => setOpen(open === r.file ? null : r.file)}>{r.file.replace(/\.md$/, '')}</button>
+            <button className="link" aria-expanded={open === r.file} onClick={() => setOpen(open === r.file ? null : r.file)}>{title}</button>
             <button onClick={async () => { try {
               setFailed('');
               const q = /question: "(.*)"/.exec(r.text)?.[1]?.replace(/\\"/g, '"') ?? r.file.replace(/\.md$/, '').slice(11);
@@ -371,7 +497,8 @@ function ReadingsView({ lang }: { lang: Lang }) {
           </div>
           {open === r.file && <Markdown text={r.text.replace(/^---[\s\S]*?\n---\n/, '')} onLink={(u) => api.open(u)} />}
         </article>
-      ))}
+        );
+      })}
     </section>
   );
 }
@@ -379,7 +506,7 @@ function ReadingsView({ lang }: { lang: Lang }) {
 function DiagButton({ lang }: { lang: Lang }) {
   const t = STRINGS[lang];
   const [done, setDone] = useState(false);
-  return <button onClick={async () => { await navigator.clipboard.writeText(await api.diagnostics()); setDone(true); }}>{done ? `✓ ${t.copied}` : t.copyDiagnostics}</button>;
+  return <button onClick={async () => { try { await navigator.clipboard.writeText(await api.diagnostics()); setDone(true); } catch { /* clipboard or diagnostics failed */ } }}>{done ? `✓ ${t.copied}` : t.copyDiagnostics}</button>;
 }
 
 function SettingsView({ status, lang, refresh, onSync }: { status: Status; lang: Lang; refresh: () => void; onSync: () => void }) {
@@ -390,22 +517,30 @@ function SettingsView({ status, lang, refresh, onSync }: { status: Status; lang:
   const [problem, setProblem] = useState<Problem | null>(null);
   const [other, setOther] = useState('');
   const [editing, setEditing] = useState<{ folder: string; label: string } | null>(null);
+  const [editingBirth, setEditingBirth] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [langDone, setLangDone] = useState(false);
   const [importing, setImporting] = useState(false);
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true); setProblem(null); setOther('');
-    try { await work(); setAdding(false); setEditing(null); setRemoving(null); refresh(); } catch (e) { if (isProblem(e)) setProblem(e); else setOther(errText(e)); } finally { setBusy(false); setImporting(false); }
+    try { await work(); setAdding(false); setEditing(null); setEditingBirth(null); setRemoving(null); refresh(); } catch (e) { if (isProblem(e)) setProblem(e); else setOther(errText(e)); } finally { setBusy(false); setImporting(false); }
   };
   return (
-    <section className="pad">
+    <section className="pad settings">
       <h2>{t.settings}</h2>
-      <h3>{t.languageSetting}</h3>
-      <div className="row">
-        {(['English', 'Hindi'] as const).map((l) => <button key={l} className={s.language === l ? 'primary' : ''} disabled={busy} aria-pressed={s.language === l} onClick={() => { if (s.language !== l) run(async () => { await api.setLanguage(l); setLangDone(true); }); }}>{l === 'English' ? 'English' : 'हिन्दी'}</button>)}
-        {langDone && <span className="muted small" role="status">{t.languageSaved}</span>}
+      <div className="settings-card">
+        <h3>{t.vaultSetting}</h3>
+        <ObsidianVaultPanel status={status} lang={lang} refresh={refresh} />
       </div>
-      <h3>{t.yourCharts}</h3>
+      <div className="settings-card">
+        <h3>{t.languageSetting}</h3>
+        <div className="row">
+          {(['English', 'Hindi'] as const).map((l) => <button key={l} className={s.language === l ? 'primary' : ''} disabled={busy} aria-pressed={s.language === l} onClick={() => { if (s.language !== l) run(async () => { await api.setLanguage(l); setLangDone(true); setTimeout(() => setLangDone(false), 3000); }); }}>{l === 'English' ? 'English' : 'हिन्दी'}</button>)}
+          {langDone && <span className="muted small" role="status">{t.languageSaved}</span>}
+        </div>
+      </div>
+      <div className="settings-card">
+        <h3>{t.yourCharts}</h3>
       <ul className="list">
         {s.charts.map((c) => (
           <li key={c.folder}>
@@ -417,15 +552,26 @@ function SettingsView({ status, lang, refresh, onSync }: { status: Status; lang:
               </form>
             ) : (
               <div className="row between">
-                <span><strong>{c.label}</strong> <span className="muted small">· {c.mode === 'free' ? t.freeBadge : t.fullBadge}</span></span>
+                <div>
+                  <strong>{c.label}</strong> <span className="muted small">· {c.mode === 'free' ? t.freeBadge : t.fullBadge}</span>
+                  {c.mode === 'free' && status.births?.[c.folder] && (
+                    <div className="muted small chart-meta">
+                      {status.births[c.folder].date} · {status.births[c.folder].time || t.birthTimeUnknown} · {status.births[c.folder].town}
+                    </div>
+                  )}
+                </div>
                 <span className="row">
                   {c.folder === s.current ? <span className="muted small">{t.current}</span> : <button disabled={busy} onClick={() => run(() => api.switchChart(c.folder))}>{t.switchTo}</button>}
                   <button className="quiet" disabled={busy} onClick={() => setEditing({ folder: c.folder, label: c.label })}>{t.rename}</button>
+                  {c.mode === 'free' && status.births?.[c.folder] && <button className="quiet" disabled={busy} onClick={() => setEditingBirth(c.folder)}>{t.editBirth}</button>}
                   {s.charts.length > 1 && (removing === c.folder
                     ? <><button className="danger" disabled={busy} onClick={() => run(() => api.removeChart(c.folder))}>{t.confirmRemove}</button><button onClick={() => setRemoving(null)}>{t.cancel}</button></>
                     : <button className="quiet" disabled={busy} onClick={() => setRemoving(c.folder)}>{t.remove}</button>)}
                 </span>
               </div>
+            )}
+            {editingBirth === c.folder && status.births?.[c.folder] && (
+              <BirthForm lang={lang} busy={busy} initial={status.births[c.folder]} onCancel={() => setEditingBirth(null)} onSubmit={(b) => run(() => api.updateBirth(c.folder, b))} />
             )}
             {removing === c.folder && <p className="muted small">{t.removeNote}</p>}
           </li>
@@ -434,34 +580,59 @@ function SettingsView({ status, lang, refresh, onSync }: { status: Status; lang:
       <label className="field">{t.addFile}
         <input type="file" accept=".pdf,.md,application/pdf,text/markdown" disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { setImporting(true); run(async () => { await api.importFile(await fileBase64(f), s.language, s.provider); onSync(); }); } }} />
       </label>
-      {importing ? <p role="status">{t.reading}</p> : <p className="muted small">{t.fileNote}</p>}
+      {importing ? <Loader size="sm" label={t.reading} /> : <p className="muted small">{t.fileNote}</p>}
       {other && <p className="err" role="alert">{t.unexpected} {other}</p>}
-      {adding ? <BirthForm lang={lang} busy={busy} onSubmit={(b) => run(() => api.addPerson(b))} /> : <div className="row"><button onClick={() => setAdding(true)}>{t.addPerson}</button></div>}
+      {adding ? <BirthForm lang={lang} busy={busy} onCancel={() => setAdding(false)} onSubmit={(b) => run(() => api.addPerson(b))} /> : <div className="row"><button onClick={() => setAdding(true)}>{t.addPerson}</button></div>}
       {problem && <ProblemCard problem={problem} step="your charts" lang={lang} />}
-      <h3>{t.aiSetting}</h3>
-      <ul className="list">
-        {status.ai.map((a) => (
-          <li key={a.provider}>
-            <div className="row between">
-              <span><strong>{PROVIDER_NAME[a.provider]}</strong>{a.version && <span className="muted"> · {a.version}</span>}</span>
-              {a.ok && (s.provider === a.provider ? <span>✓</span> : <button onClick={async () => { await api.setProvider(a.provider); refresh(); }}>{t.useThis}</button>)}
-            </div>
-            {a.problem && <ProblemCard problem={a.problem} step="settings" lang={lang} provider={a.provider} onFixed={refresh} />}
-          </li>
-        ))}
-      </ul>
-      <button onClick={refresh}>{t.recheck}</button>
-      <h3>{t.helpSection}</h3>
-      <DiagButton lang={lang} />
-      <p className="muted small">{t.privacy}</p>
-      <p className="muted small">{status.vault}</p>
+      </div>
+      <div className="settings-card">
+        <h3>{t.aiSetting}</h3>
+        <ul className="list">
+          {status.ai.map((a) => (
+            <li key={a.provider}>
+              <div className="row between">
+                <span><strong>{PROVIDER_NAME[a.provider]}</strong>{a.version && <span className="muted"> · {a.version}</span>}</span>
+                {a.ok && (s.provider === a.provider ? <span>✓</span> : <button disabled={busy} onClick={() => run(() => api.setProvider(a.provider))}>{t.useThis}</button>)}
+              </div>
+              {a.problem && <ProblemCard problem={a.problem} step="settings" lang={lang} provider={a.provider} onFixed={refresh} />}
+            </li>
+          ))}
+        </ul>
+        <button onClick={refresh}>{t.recheck}</button>
+      </div>
+      <div className="settings-card">
+        <h3>{t.helpSection}</h3>
+        <DiagButton lang={lang} />
+        <p className="muted small">{t.privacy}</p>
+        <p className="muted small">{status.vault}</p>
+      </div>
     </section>
   );
 }
 
+class AppErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
+  state = { error: null as string | null };
+  static getDerivedStateFromError(e: unknown) { return { error: errText(e) }; }
+  render() {
+    if (this.state.error) return (
+      <main className="setup">
+        <section className="card">
+          <p className="err" role="alert">{STRINGS.en.unexpected} {this.state.error}</p>
+          <div className="row end"><button className="primary" onClick={() => location.reload()}>{STRINGS.en.retry}</button></div>
+        </section>
+      </main>
+    );
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
-  const [view, setView] = useState<'ask' | 'saved' | 'settings'>('ask');
+  const [statusErr, setStatusErr] = useState<string | null>(null);
+  const [obsidianErr, setObsidianErr] = useState<string | null>(null);
+  const [vaultModal, setVaultModal] = useState(false);
+  const [diyQuestion, setDiyQuestion] = useState('');
+  const [view, setView] = useState<'ask' | 'saved' | 'diy' | 'settings'>('ask');
   const [changes, setChanges] = useState<Change[]>([]);
   // Collapsible sidebar (plan DS-4): remembered; starts collapsed below 1000 px.
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -469,7 +640,10 @@ export default function App() {
     return typeof window !== 'undefined' && window.innerWidth < 1000;
   });
   const toggle = () => { setCollapsed((c) => { try { localStorage.setItem('sidebar', c ? 'open' : 'collapsed'); } catch { /* storage blocked */ } return !c; }); };
-  const refresh = useCallback(() => { api.status().then(setStatus); }, []);
+  const refresh = useCallback(() => {
+    setStatusErr(null);
+    api.status().then(setStatus).catch((e) => setStatusErr(errText(e)));
+  }, []);
   useEffect(refresh, [refresh]);
   const hasCharts = !!status?.settings;
   const [syncing, setSyncing] = useState(false);
@@ -480,7 +654,15 @@ export default function App() {
     api.syncCharts(force).then((c) => { if (c.length) { setChanges(c); refresh(); } }).catch(() => {}).finally(() => setSyncing(false));
   }, [refresh]);
   useEffect(() => { if (hasCharts) sync(false); }, [hasCharts, sync]);
-  if (!status) return <main className="setup"><p className="muted">…</p></main>;
+  if (statusErr) return (
+    <main className="setup">
+      <section className="card">
+        <p className="err" role="alert">{STRINGS.en.statusLoadFailed} {statusErr}</p>
+        <div className="row end"><button className="primary" onClick={refresh}>{STRINGS.en.retry}</button></div>
+      </section>
+    </main>
+  );
+  if (!status) return <main className="setup"><div className="boot"><Loader size="lg" label={STRINGS.en.appName} /></div></main>;
   if (!status.settings) return <FirstRun status={status} onDone={(s) => { refresh(); if (s) setTimeout(() => sync(true), 0); }} refresh={refresh} />;
   const lang = langOf(status.settings);
   const t = STRINGS[lang];
@@ -496,45 +678,62 @@ export default function App() {
     </main>
   );
   return (
+    <AppErrorBoundary>
     <div className={collapsed ? 'shell collapsed' : 'shell'}>
       <nav className="side" aria-label="Main">
         <button className="collapse" onClick={toggle} aria-expanded={!collapsed} aria-label={collapsed ? t.expand : t.collapse} title={collapsed ? t.expand : t.collapse}>{collapsed ? '»' : '«'}</button>
-        {!collapsed && <div className="brand">{t.appName}</div>}
+        {!collapsed && <div className="brand"><Icon name="star" /><span>{t.appName}</span></div>}
         {status.settings.charts.length > 1 ? (
           <label className="switcher">{t.chartLabel}
-            <select value={status.settings.current} onChange={async (e) => { await api.switchChart(e.target.value); refresh(); }}>
-              {status.settings.charts.map((c) => <option key={c.folder} value={c.folder}>{c.label}</option>)}
+            <select value={status.settings.current} onChange={async (e) => { try { await api.switchChart(e.target.value); refresh(); } catch { refresh(); } }}>
+              {status.settings.charts.map((c) => <option key={c.folder} value={c.folder}>{c.label} ({c.mode === 'free' ? t.freeBadge : t.fullBadge})</option>)}
             </select>
           </label>
         ) : <span className="muted small chartname">{status.settings.charts[0]?.label}</span>}
-        <span className="badge">{status.mode === 'free' ? t.freeBadge : t.fullBadge}</span>
-        <button className={view === 'ask' ? 'on' : ''} onClick={() => setView('ask')}>{t.ask}</button>
-        <button className={view === 'saved' ? 'on' : ''} onClick={() => setView('saved')}>{t.saved}</button>
-        <button onClick={async () => { const u = await api.obsidianUrl(); if (u) api.open(u); }}>{t.openObsidian}</button>
-        <button onClick={() => api.open('https://astrodai.com/files/')}>{t.addons} ↗</button>
+        <span className={`badge ${status.mode === 'licensed' ? 'badge--accent' : ''}`}>{status.mode === 'free' ? t.freeBadge : t.fullBadge}</span>
+        {status.mode === 'free' && <ConnectFileButton lang={lang} language={status.settings.language} provider={status.settings.provider} upgradeFrom={status.settings.current} compact={collapsed} onImported={() => { refresh(); sync(true); }} className="side-connect" />}
+        <button className={view === 'ask' ? 'on navbtn' : 'navbtn'} aria-label={t.ask} title={t.ask} onClick={() => setView('ask')}><Icon name="ask" /><span>{t.ask}</span></button>
+        <button className={view === 'saved' ? 'on navbtn' : 'navbtn'} aria-label={t.saved} title={t.saved} onClick={() => setView('saved')}><Icon name="saved" /><span>{t.saved}</span></button>
+        <button className={view === 'diy' ? 'on navbtn' : 'navbtn'} aria-label={t.diy} title={t.diy} onClick={() => setView('diy')}><Icon name="diy" /><span>{t.diy}</span></button>
+        <button className="navbtn" aria-label={t.openObsidian} title={t.openObsidian} onClick={async () => { setObsidianErr(null); try { await api.openObsidian(); setTimeout(refresh, 3000); } catch (e) { setObsidianErr(isProblem(e) ? e.what : t.obsidianOpenFailed); } }}><Icon name="obsidian" /><span>{t.openObsidian}</span></button>
+        <button className="navbtn" aria-label={t.diyPacks} title={t.diyPacks} onClick={() => api.open('https://astrodai.com/addons/')}><Icon name="addons" /><span>{t.diyPacks} ↗</span></button>
         <div className="grow" />
-        <button className={view === 'settings' ? 'on' : ''} onClick={() => setView('settings')}>{t.settings}</button>
+        <button className={view === 'settings' ? 'on navbtn' : 'navbtn'} aria-label={t.settings} title={t.settings} onClick={() => setView('settings')}><Icon name="settings" /><span>{t.settings}</span></button>
       </nav>
       <main className="content">
+        {obsidianErr && (
+          <div className="banner" role="alert">
+            <span>{obsidianErr}</span>
+            <button onClick={() => setObsidianErr(null)}>✓</button>
+          </div>
+        )}
         {status.obsidian_problem && (
           <div className="banner">
             <span>{status.obsidian_problem.code === 'obsidian_not_installed' ? t.obsidianMissing : t.obsidianNotOpened}</span>
-            {status.obsidian_problem.code === 'obsidian_not_installed'
-              ? <button onClick={() => api.open('https://obsidian.md/download')}>{t.installObsidian}</button>
-              : <button onClick={async () => { const u = await api.obsidianUrl(); if (u) { await api.open(u); setTimeout(refresh, 3000); } }}>{t.openObsidian}</button>}
+            <div className="row">
+              {status.obsidian_problem.code === 'obsidian_not_installed'
+                ? <button onClick={() => api.open('https://obsidian.md/download')}>{t.installObsidian}</button>
+                : <>
+                    <button onClick={() => setVaultModal(true)}>{t.vaultSetupBtn}</button>
+                    <button className="primary" onClick={async () => { setObsidianErr(null); try { await api.openObsidian(); setTimeout(refresh, 3000); } catch (e) { setObsidianErr(isProblem(e) ? e.what : t.obsidianOpenFailed); } }}>{t.openObsidian}</button>
+                  </>}
+            </div>
           </div>
         )}
-        {syncing && <div className="banner" role="status"><span>{t.syncing}</span></div>}
+        {vaultModal && <ObsidianModal status={status} lang={lang} refresh={refresh} onClose={() => setVaultModal(false)} />}
+        {syncing && <div className="banner" role="status"><Loader size="sm" label={t.syncing} /></div>}
         {changes.length > 0 && (
           <div className="banner ok" role="status">
             <span>{changes.map((c) => `${c.label} ${c.kind === 'added' ? t.syncAdded : t.syncCorrected}`).join(' · ')}</span>
             <button onClick={() => setChanges([])}>✓</button>
           </div>
         )}
-        {view === 'ask' && <AskView key={status.settings.current} mode={status.mode ?? 'free'} lang={lang} refresh={refresh} provider={status.settings.provider} other={status.ai.find((a) => a.ok && a.provider !== status.settings!.provider)?.provider ?? null} />}
+        {view === 'ask' && <AskView key={status.settings.current} mode={status.mode ?? 'free'} lang={lang} language={status.settings.language} refresh={refresh} onSync={() => sync(true)} provider={status.settings.provider} other={status.ai.find((a) => a.ok && a.provider !== status.settings!.provider)?.provider ?? null} birth={status.births?.[status.settings.current] ?? null} currentFolder={status.settings.current} initialQuestion={diyQuestion} onClearInitial={() => setDiyQuestion('')} />}
         {view === 'saved' && <ReadingsView key={status.settings.current} lang={lang} />}
+        {view === 'diy' && <DiyView lang={lang} chartLabel={status.settings.charts.find((c) => c.folder === status.settings!.current)?.label ?? ''} mode={status.mode} language={status.settings.language} birth={status.births?.[status.settings.current] ?? null} onAsk={(q) => { setDiyQuestion(q); setView('ask'); }} />}
         {view === 'settings' && <SettingsView status={status} lang={lang} refresh={refresh} onSync={() => sync(true)} />}
       </main>
     </div>
+    </AppErrorBoundary>
   );
 }

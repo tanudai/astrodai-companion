@@ -33,6 +33,9 @@ const status = (): Status => ({
   obsidian_installed: state !== 'noobsidian',
   obsidian_problem: state === 'noobsidian' ? { code: 'obsidian_not_installed', action: 'get_obsidian', what: "Obsidian isn't installed.", why: 'Your readings are kept in an Obsidian vault.', fix: 'Press Install, or use the download page.', help_url: '' } : state === 'obsidian' ? { code: 'obsidian_vault_not_opened', action: 'open_in_obsidian', what: "Obsidian doesn't know about your Astrodai vault yet.", why: 'Obsidian lists only vaults it has opened before.', fix: "Press Open in Obsidian once. After that it appears in Obsidian's vault list.", help_url: '' } : null,
   vault: '~/Documents/Astrodai/c_6789fb743fb1d7ba/vault',
+  births: state === 'free' ? { c_6789fb743fb1d7ba: { name: 'Me', date: '1994-05-14', time: '09:30', town: 'Pune, India' } } : {},
+  detected_vaults: [{ name: 'Personal Vault', path: '~/Documents/Obsidian/Personal', open: true }],
+  default_new_vault: '~/Documents/Astrodai/Vault',
 });
 
 const answer: Answer = {
@@ -56,6 +59,7 @@ export const preview = {
   continueFree: async () => settings,
   importFile: async () => settings,
   addPerson: async () => settings,
+  updateBirth: async () => settings,
   switchChart: async (folder: string) => { settings.current = folder; return settings; },
   renameChart: async (folder: string, label: string) => { const c = settings.charts.find((x) => x.folder === folder); if (c) c.label = label; return settings; },
   removeChart: async (folder: string) => { settings.charts = settings.charts.filter((x) => x.folder !== folder); if (settings.current === folder) settings.current = settings.charts[0].folder; return settings; },
@@ -83,6 +87,13 @@ export const preview = {
   lifeNotes: async () => (state === 'licensed' ? ['2026-11-01: Changed jobs in March 2025'] : []),
   readings: async () => readings,
   obsidianUrl: async () => 'obsidian://open?path=x',
+  openObsidian: async () => {},
+  setObsidianVault: async (p: string | null) => { settings.vault_path = p; return settings; },
+  pickObsidianFolder: async () => '~/Documents/Obsidian/Personal',
+  diyList: async () => [],
+  diySave: async () => [],
+  diyRemove: async () => [],
+  diyFolder: async () => '~/Documents/Astrodai/diy',
   help: async (): Promise<Help> => ({ prompt: 'help', claude: 'https://claude.ai/new?q=help', chatgpt: 'https://chatgpt.com/?q=help' }),
   onProgress: async () => () => {},
   open: async (url: string) => { console.log('open', url); },

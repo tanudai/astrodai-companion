@@ -241,3 +241,15 @@ fn a_hanging_check_command_gives_up_in_time() {
     assert!(ok.contains("\"type\":\"result\""));
     assert_eq!(setup::probe(std::path::Path::new("/nonexistent/x"), &[], std::time::Duration::from_secs(1)), None);
 }
+
+#[test]
+fn detected_vaults_lists_obsidian_vaults_sorted() {
+    let json = r#"{"vaults":{"b":{"path":"/Users/a/Notes","open":true},"a":{"path":"/Users/a/Astrodai/Vault"}}}"#;
+    let v = setup::detected_vaults(json);
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0].name, "Notes");
+    assert_eq!(v[0].open, true);
+    assert_eq!(v[1].name, "Vault");
+    assert_eq!(v[1].open, false);
+    assert!(setup::detected_vaults("not json").is_empty());
+}

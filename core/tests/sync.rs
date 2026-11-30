@@ -15,7 +15,7 @@ fn start(root: &std::path::Path) -> Settings {
     let me = file("c_00000000000000a1", "27 February 2001");
     workspace::build(&root.join("c_00000000000000a1"), Some(&me), Mode::Licensed, "English").unwrap();
     profile::save_key(&root.join("c_00000000000000a1"), KEY).unwrap();
-    let mut s = Settings { language: "English".into(), provider: Provider::Claude, current: String::new(), charts: vec![] };
+    let mut s = Settings { language: "English".into(), provider: Provider::Claude, current: String::new(), charts: vec![], vault_path: None };
     s.add(Chart { folder: "c_00000000000000a1".into(), label: "Me".into(), mode: Mode::Licensed });
     s
 }

@@ -123,7 +123,7 @@ impl Code {
             Code::FreeServiceUnreachable => t("The app can't reach Astrodai's free service.", "The connection dropped or the service is busy.", "Check your internet connection and ask again in a minute."),
             Code::ObsidianNotInstalled => t("Obsidian isn't installed.", "Your readings and notes are kept as an Obsidian vault.", "Press Install. The app downloads Obsidian from its official releases, checks its signature, then checks again."),
             Code::ObsidianVaultNotOpened => t("Obsidian doesn't know about your Astrodai vault yet.", "Obsidian lists only vaults it has opened before.", "Press Open in Obsidian once. After that it appears in Obsidian's vault list."),
-            Code::FileNotAstrodai => t("This isn't an Astrodai chart file.", "Full mode reads the chart file from your Astrodai delivery email or reading page.", "Choose the .md file from your delivery email, or download it again from your reading page."),
+            Code::FileNotAstrodai => t("This isn't an Astrodai chart file.", "Full mode reads the chart PDF (or .md) from your Astrodai delivery email or reading page.", "Choose the PDF from your delivery email, or download it again from your reading page."),
             Code::FileNewerFormat => t("This chart file is newer than this app.", "Astrodai changed the file's layout after this version of the app.", "Update the app, then open the file again."),
             Code::FileNoData => t("This chart file has no chart data in it.", "The file may be cut short or edited.", "Download the file again from your reading page or delivery email."),
             Code::InstallNotVerified => t("This download couldn't be verified, so nothing was installed.", "The file didn't match Astrodai's signature. It may be damaged or not from Astrodai.", "Download again from astrodai.com/companion or the official store."),
@@ -421,6 +421,37 @@ fn norm_vault_path(p: &str) -> String {
     let p = p.trim();
     let p = p.strip_prefix(r"\\?\").unwrap_or(p);
     p.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DetectedVault {
+    pub name: String,
+    pub path: String,
+    pub open: bool,
+}
+
+/// Lists every vault registered in Obsidian's obsidian.json, sorted by name.
+pub fn detected_vaults(obsidian_json: &str) -> Vec<DetectedVault> {
+    let mut out: Vec<DetectedVault> = serde_json::from_str::<serde_json::Value>(obsidian_json)
+        .ok()
+        .and_then(|v| v["vaults"].as_object().cloned())
+        .map(|vaults| {
+            vaults
+                .values()
+                .filter_map(|x| {
+                    let path = x["path"].as_str()?.trim().to_string();
+                    if path.is_empty() {
+                        return None;
+                    }
+                    let name = Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("Vault").to_string();
+                    let open = x["open"].as_bool().unwrap_or(false);
+                    Some(DetectedVault { name, path, open })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
 }
 
 /// Reads Obsidian's own vault list. The app never writes this file; "Open in Obsidian" registers the vault.

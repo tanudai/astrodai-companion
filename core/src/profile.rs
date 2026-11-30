@@ -35,6 +35,21 @@ pub struct Settings {
     pub provider: Provider,
     pub current: String,
     pub charts: Vec<Chart>,
+    /// Optional shared/external Obsidian vault root; when set, chart data lives in <vault>/Astrodai/<label>/.
+    #[serde(default)]
+    pub vault_path: Option<String>,
+}
+
+/// Safe folder name under `<Vault>/Astrodai/` for one chart's label.
+pub fn sanitize_vault_subpath(label: &str) -> String {
+    let clean: String = label
+        .trim()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '-' })
+        .take(50)
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() { "Chart".to_string() } else { trimmed.to_string() }
 }
 
 impl Settings {
@@ -135,7 +150,7 @@ pub struct Birth {
 
 impl Birth {
     pub fn folder(&self) -> String {
-        format!("f_{}", hash16(&[&self.date, &self.time, &self.town]))
+        format!("f_{}", hash16(&[&self.name, &self.date, &self.time, &self.town]))
     }
 
     /// The line every free question carries.
@@ -146,7 +161,12 @@ impl Birth {
 
     /// Plain checks before anything is saved: real date, HH:MM or empty, a town.
     pub fn validate(&self) -> Result<(), &'static str> {
-        if chrono::NaiveDate::parse_from_str(self.date.trim(), "%Y-%m-%d").map(|d| d.format("%Y").to_string()).map(|y| y.as_str() >= "1900" && y.as_str() <= "2099").ok() != Some(true) {
+        if chrono::NaiveDate::parse_from_str(self.date.trim(), "%Y-%m-%d")
+            .map(|d| d.format("%Y").to_string())
+            .map(|y| y.len() == 4 && y.as_str() >= "1900" && y.as_str() <= "2099")
+            .ok()
+            != Some(true)
+        {
             return Err("date");
         }
         let t = self.time.trim();

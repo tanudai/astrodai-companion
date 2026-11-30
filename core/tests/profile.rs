@@ -6,7 +6,7 @@ const SAMPLE: &str = include_str!("fixtures/sample.md");
 #[test]
 fn settings_round_trip_and_switching_charts() {
     let dir = tempfile::tempdir().unwrap();
-    let mut s = Settings { language: "English".into(), provider: Provider::Claude, current: String::new(), charts: vec![] };
+    let mut s = Settings { language: "English".into(), provider: Provider::Claude, current: String::new(), charts: vec![], vault_path: None };
     s.add(Chart { folder: "c_1".into(), label: "Me".into(), mode: Mode::Licensed });
     s.add(Chart { folder: "f_2".into(), label: "Mother".into(), mode: Mode::Free });
     assert_eq!(s.current, "f_2");
@@ -106,7 +106,7 @@ fn the_key_from_a_file_is_kept_beside_its_chart() {
 
 #[test]
 fn charts_can_be_renamed_and_removed_but_never_the_last_one() {
-    let mut s = Settings { language: "English".into(), provider: Provider::Claude, current: String::new(), charts: vec![] };
+    let mut s = Settings { language: "English".into(), provider: Provider::Claude, current: String::new(), charts: vec![], vault_path: None };
     s.add(Chart { folder: "a".into(), label: "Me".into(), mode: Mode::Free });
     assert!(!s.remove("a"), "the only chart stays");
     s.add(Chart { folder: "b".into(), label: "Imported chart".into(), mode: Mode::Licensed });

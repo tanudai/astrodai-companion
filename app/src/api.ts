@@ -10,9 +10,10 @@ export interface InstallOutcome { ok: boolean; exit_code: number | null; cancell
 export type Action = 'log_in' | 'update' | 'install' | 'get_obsidian' | 'open_in_obsidian';
 export interface Problem { code: string; action: Action | null; detail?: string | null; what: string; why: string; fix: string; help_url: string }
 export interface Chart { folder: string; label: string; mode: Mode }
-export interface Settings { language: string; provider: Provider; current: string; charts: Chart[] }
+export interface Settings { language: string; provider: Provider; current: string; charts: Chart[]; vault_path?: string | null }
 export interface AiCheck { provider: Provider; ok: boolean; version: string | null; problem: Problem | null }
-export interface Status { settings: Settings | null; mode: Mode | null; ai: AiCheck[]; obsidian_ok: boolean; obsidian_installed: boolean; obsidian_problem: Problem | null; vault: string }
+export interface DetectedVault { name: string; path: string; open: boolean }
+export interface Status { settings: Settings | null; mode: Mode | null; births?: Record<string, Birth>; ai: AiCheck[]; obsidian_ok: boolean; obsidian_installed: boolean; obsidian_problem: Problem | null; vault: string; detected_vaults?: DetectedVault[]; default_new_vault?: string }
 export interface Usage { input_tokens: number; output_tokens: number; cached_input_tokens: number; cost_usd: number | null }
 export interface Answer { text: string | null; usage: Usage | null; saved: string | null; incomplete: boolean; problem: Problem | null }
 export interface Reading { file: string; text: string }
@@ -24,6 +25,7 @@ export interface Command { name: string; description: string }
 export interface Commands { shortcuts: Command[]; skills: Command[] }
 export interface Birth { name: string; date: string; time: string; town: string }
 export interface Help { prompt: string; claude: string; chatgpt: string }
+export interface DiyWidget { file: string; title: string; html: string }
 
 /** Rust returns Problem as the error of a failed command. */
 export const isProblem = (e: unknown): e is Problem => !!e && typeof e === 'object' && 'code' in e && 'fix' in e;
@@ -32,11 +34,12 @@ const tauri = {
   status: () => invoke<Status>('status'),
   continueFree: (language: string, provider: Provider, birth: Birth) => invoke<Settings>('continue_free', { language, provider, birth }),
   addPerson: (birth: Birth) => invoke<Settings>('add_person', { birth }),
+  updateBirth: (folder: string, birth: Birth) => invoke<Settings>('update_birth', { folder, birth }),
   switchChart: (folder: string) => invoke<Settings>('switch_chart', { folder }),
   renameChart: (folder: string, label: string) => invoke<Settings>('rename_chart', { folder, label }),
   removeChart: (folder: string) => invoke<Settings>('remove_chart', { folder }),
   setLanguage: (language: string) => invoke<Settings>('set_language', { language }),
-  importFile: (data: string, language: string, provider: Provider) => invoke<Settings>('import_file', { data, language, provider }),
+  importFile: (data: string, language: string, provider: Provider, upgradeFrom?: string) => invoke<Settings>('import_file', { data, language, provider, upgradeFrom }),
   setProvider: (provider: Provider) => invoke<void>('set_provider', { provider }),
   installRecipe: (tool: Tool) => invoke<string>('install_recipe', { tool }),
   installTool: (tool: Tool) => invoke<InstallOutcome>('install_tool', { tool }),
@@ -55,6 +58,13 @@ const tauri = {
   reveal: (path: string) => revealItemInDir(path),
   readings: () => invoke<Reading[]>('readings'),
   obsidianUrl: () => invoke<string | null>('obsidian_url'),
+  openObsidian: () => invoke<void>('open_obsidian'),
+  setObsidianVault: (path: string | null, create: boolean) => invoke<Settings>('set_obsidian_vault', { path, create }),
+  pickObsidianFolder: () => invoke<string | null>('pick_obsidian_folder'),
+  diyList: () => invoke<DiyWidget[]>('diy_list'),
+  diySave: (name: string, html: string) => invoke<DiyWidget[]>('diy_save', { name, html }),
+  diyRemove: (file: string) => invoke<DiyWidget[]>('diy_remove', { file }),
+  diyFolder: () => invoke<string>('diy_folder'),
   help: (code: string, step: string) => invoke<Help>('help', { code, step }),
   onProgress: (fn: (text: string) => void): Promise<UnlistenFn> => listen<{ kind: string; text: string }>('answer', (e) => fn(e.payload.text)),
   open: (url: string) => openUrl(url),
