@@ -138,7 +138,7 @@ fn obsidian_check_covers_not_installed_and_not_yet_opened() {
     // Windows path normalization (slashes, case, \\?\ prefix).
     let win_json = r#"{"vaults":{"v1":{"path":"C:\\Users\\TanuS\\Documents\\Astrodai\\c_1\\vault\\","ts":1}}}"#;
     assert!(setup::vault_registered(win_json, Path::new(r"\\?\c:\users\tanus\documents\astrodai\c_1\vault")));
-    assert!(setup::obsidian_app_paths(Path::new(r"C:\Users\TanuS"), true).iter().any(|p| p.ends_with("Obsidian.exe")));
+    assert!(setup::obsidian_app_paths(Path::new(r"C:\Users\TanuS"), true).iter().any(|p| p.to_string_lossy().ends_with("Obsidian.exe")));
 }
 
 // ---------- help from Claude or ChatGPT ----------

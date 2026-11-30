@@ -1,5 +1,6 @@
 import { Component, type ReactNode, useEffect, useRef, useState } from 'react';
 import { api, isProblem, type Birth, type DiyWidget, type Mode } from './api';
+import { convertFileSrc } from '@tauri-apps/api/core';
 import { STRINGS, type Lang } from './strings';
 
 class DiyErrorBoundary extends Component<{ fallback: string; children: ReactNode }, { failed: boolean }> {
@@ -210,7 +211,7 @@ export function DiyView({ lang, chartLabel, mode, language, birth, onAsk }: { la
                     style={heights[w.file] ? { height: `${heights[w.file]}px` } : undefined}
                     sandbox="allow-scripts"
                     title={w.title}
-                    src={IN_TAURI ? `astrodai-widget://localhost/${encodeURIComponent(w.file)}` : undefined}
+                    src={IN_TAURI ? convertFileSrc(w.file, 'astrodai-widget') : undefined}
                     srcDoc={!IN_TAURI ? injectContext(w.html, w.file, ctx, savedState(w.file)) : undefined}
                     onLoad={() => {
                       if (IN_TAURI) {

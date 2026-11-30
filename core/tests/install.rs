@@ -52,7 +52,7 @@ fn script(unix: &str, win: &str) -> Recipe {
 fn output_is_streamed_line_by_line_including_progress_bars_and_errors() {
     let mut seen = Vec::new();
     let r = script(
-        "echo $ASTRO_T; echo one; printf 'ten%\\rfifty%\\r'; echo oops >&2; exit 0",
+        "echo $ASTRO_T; echo one; printf 'ten%%\\rfifty%%\\r'; echo oops >&2; exit 0",
         "Write-Output $env:ASTRO_T; Write-Output 'one'; [Console]::Write(\"ten%`rfifty%`r\"); [Console]::Error.WriteLine('oops'); exit 0",
     );
     let out = install::run(&r, Arc::new(AtomicBool::new(false)), Duration::from_secs(10), |l| seen.push(l.to_string()));

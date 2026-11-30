@@ -1013,7 +1013,7 @@ const WIDGET_BRIDGE: &str = r#"<script>
 </script>"#;
 
 fn with_widget_bridge(html: &str) -> String {
-    if let Some(i) = html.to_lowercase().find("<head>") {
+    if let Some(i) = html.to_ascii_lowercase().find("<head>") {
         let mut out = String::with_capacity(html.len() + WIDGET_BRIDGE.len() + 1);
         out.push_str(&html[..i + 6]);
         out.push_str(WIDGET_BRIDGE);
@@ -1115,8 +1115,8 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .register_uri_scheme_protocol("astrodai-widget", |ctx, req| {
             let app = ctx.app_handle().state::<App>();
-            let raw_name = req.uri().path().trim_start_matches('/');
-            let safe = PathBuf::from(raw_name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let raw_name = percent_encoding::percent_decode_str(req.uri().path().trim_start_matches('/')).decode_utf8_lossy().to_string();
+            let safe = PathBuf::from(&raw_name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let body = if safe.ends_with(".html") {
                 fs::read_to_string(diy_dir(&app).join(&safe))
                     .map(|h| with_widget_bridge(&h))
@@ -1159,4 +1159,31 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod diy_tests {
+    use super::*;
+
+    #[test]
+    fn bridge_goes_inside_head_even_after_non_ascii_text() {
+        let html = "<!-- İstanbul ünïcode --><html><HEAD><title>x</title></head><body>hi</body></html>";
+        let out = with_widget_bridge(html);
+        let head = out.find("<HEAD>").unwrap();
+        assert!(out[head + 6..].starts_with(WIDGET_BRIDGE));
+        assert!(out.ends_with("<body>hi</body></html>"));
+    }
+
+    #[test]
+    fn bridge_wraps_a_fragment_without_head() {
+        let out = with_widget_bridge("<div>hi</div>");
+        assert!(out.contains(WIDGET_BRIDGE));
+        assert!(out.ends_with("<body><div>hi</div></body></html>"));
+    }
+
+    #[test]
+    fn code_fences_from_the_ai_are_removed() {
+        assert_eq!(strip_code_fences("```html\n<p>x</p>\n```"), "<p>x</p>");
+        assert_eq!(strip_code_fences("  <p>x</p>  "), "<p>x</p>");
+    }
 }
